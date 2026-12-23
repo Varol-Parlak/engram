@@ -1,0 +1,54 @@
+import unittest
+
+from engram.search import fold, rank, score
+
+
+class SearchTests(unittest.TestCase):
+    def test_folds_turkish_case_diacritics_and_decomposed_unicode(self):
+        self.assertEqual(fold("İ i I ı I\u0307 ŞÜĞÖÇ"), "i i i i i sugoc")
+        self.assertEqual(fold("ALT YAZI"), "alt yazi")
+
+    def test_lexical_search_handles_names_and_turkish_suffixes(self):
+        self.assertGreater(score("Nimbos", "Nimbos’a bir fikir ekledim.", semantic=False), 0)
+        self.assertGreater(score("oyun", "Oyunlarımızda altyazı var.", semantic=False), 0)
+        self.assertGreater(score("altyazı", "Altyazıları güncelledim.", semantic=False), 0)
+        self.assertEqual(score("oyun", "Oyuncak aldım.", semantic=False), 0)
+
+    def test_nimbos_demo(self):
+        passages = [
+            "Akşam marketten süt almam gerekiyor.",
+            "Nimbos’a sesli komut eklesem güzel olur. Bir de oyunlar için gerçek zamanlı "
+            "bir altyazı uygulaması yapmak istiyorum.",
+            "I reviewed the invoices from last month.",
+            "Set up the coding assistant in the editor.",
+        ]
+        query = "voice control for my coding assistant"
+        self.assertEqual(rank(query, passages, semantic=False), [3])
+        self.assertEqual(rank(query, passages), [1, 3])
+        self.assertEqual(rank("altyazi", passages, semantic=False), [1])
+
+    def test_concepts_work_in_both_directions(self):
+        self.assertGreater(score("notification", "Bildirimleri kapatmayı dene."), 0)
+        self.assertGreater(score("yedekler", "Back up the project files."), 0)
+        self.assertGreater(score("son tarih", "Confirm the due date with Julia."), 0)
+        self.assertEqual(score("son tarih", "Confirm the due date with Julia.", semantic=False), 0)
+
+    def test_rank_prefers_literal_hits_and_preserves_tie_order(self):
+        passages = ["Yeni bildirim ayarları", "Notification settings", "One notification", "Trip plans"]
+        self.assertEqual(rank("notification", passages), [1, 2, 0])
+        self.assertEqual(rank("notification", passages, semantic=False), [1, 2])
+
+    def test_empty_and_irrelevant_queries_return_no_matches(self):
+        passages = ["Bir görüşme", "Notes for the meeting"]
+        for query in ("", "?!!", "ve bir", "for the", "piano"):
+            with self.subTest(query=query):
+                self.assertEqual(rank(query, passages), [])
+                self.assertEqual(score(query, passages[0]), 0)
+
+    def test_multiword_concepts_require_adjacent_terms(self):
+        text = "A voice memo about remote controls."
+        self.assertEqual(score("voice control", text), score("voice control", text, semantic=False))
+
+
+if __name__ == "__main__":
+    unittest.main()

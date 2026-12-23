@@ -1,0 +1,70 @@
+"""Offline evaluation. Only aggregate results go to stdout."""
+import argparse
+import json
+from pathlib import Path
+from statistics import median
+from time import perf_counter
+import tracemalloc
+
+from .interpret import propose
+from .search import rank
+
+FIXTURE = Path(__file__).resolve().parents[1] / "tests/fixtures/trial.json"
+
+
+def evaluate(data, split="eval"):
+    notes = [n for n in data["notes"] if n["split"] == split]
+    ids = [n["id"] for n in notes]
+    texts = [n["text"] for n in notes]
+    queries = [q for q in data["queries"] if q["target"] in ids]
+    if not notes or len(set(ids)) != len(notes):
+        raise ValueError("Expected distinct labeled notes for this split")
+    expected = found = filed = right = commitments = count = 0
+    times = []
+    tracemalloc.start()
+    try:
+        for note in notes:
+            labels = list(note["items"])
+            if any(not it["anchor"] or it["anchor"] not in note["text"] for it in labels):
+                raise ValueError("Every label needs a verbatim anchor")
+            expected += len(labels)
+            start = perf_counter()
+            proposals = propose(note["text"], data["projects"])
+            times.append(1000 * (perf_counter() - start))
+            count += len(proposals)
+            for p in proposals:
+                if not p["quote"] or p["quote"] not in note["text"]:
+                    raise ValueError("Proposal without exact evidence")
+                matches = [it for it in labels if it["anchor"] in p["quote"]]
+                if p["state"] in {"open", "done", "decided"} and any(it["tentative"] for it in matches):
+                    commitments += 1
+                label = next((it for it in matches if it["kind"] == p["kind"]), None)
+                if p["project_id"] is not None:
+                    filed += 1
+                    right += int(bool(label and label["project_id"] == p["project_id"]))
+                if label:
+                    found += 1
+                    labels.remove(label)
+        hits = {}
+        for semantic, name in [(False, "keyword"), (True, "concept")]:
+            hits[name] = sum(ids.index(q["target"]) in rank(q["query"], texts, semantic=semantic)[:3]
+                             for q in queries)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    return dict(split=split, notes=len(notes), queries=len(queries), top3=hits,
+                expected=expected, proposals=count, found=found, filed=filed, correct_project=right,
+                tentative_promoted=commitments, median_propose_ms=round(median(times), 3),
+                peak_python_kib=round(peak / 1024))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dataset", type=Path, default=FIXTURE)
+    parser.add_argument("--split", choices=("tune", "eval"), default="eval")
+    args = parser.parse_args()
+    print(json.dumps(evaluate(json.loads(args.dataset.read_text(encoding="utf-8-sig")), args.split), indent=2))
+
+
+if __name__ == "__main__":
+    main()

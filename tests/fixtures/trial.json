@@ -1,0 +1,403 @@
+{
+  "projects": [
+    {
+      "id": "nimbos",
+      "name": "Nimbos",
+      "aliases": ["coding assistant", "kod asistanı"],
+      "description": "A desktop coding assistant for reading code, making edits and running developer workflows. Its interface is currently keyboard driven."
+    },
+    {
+      "id": "lantern",
+      "name": "Lantern",
+      "aliases": ["rota defteri", "trail log"],
+      "description": "An offline hiking journal for trails, waypoints and field notes, with maps that work away from a network."
+    },
+    {
+      "id": "lantern-studio",
+      "name": "Lantern Studio",
+      "aliases": ["photo catalog", "fotoğraf arşivi"],
+      "description": "A desktop catalog for sorting photographs and recording details about images, shoots and camera equipment."
+    },
+    {
+      "id": "shelf",
+      "name": "Shelf",
+      "aliases": ["kitaplık", "reading tracker"],
+      "description": "A personal reading tracker with a book queue, reading progress and notes about books."
+    },
+    {
+      "id": "pantry",
+      "name": "Pantry",
+      "aliases": ["mutfak envanteri", "kitchen inventory"],
+      "description": "A household app for tracking ingredients, expiry dates and what is left in the freezer."
+    }
+  ],
+  "notes": [
+    {
+      "id": "n01", "split": "tune",
+      "text": "Nimbos: maybe let me pin the diff while I keep talking to the assistant.",
+      "items": [
+        {"kind": "idea", "project_id": "nimbos", "tentative": true, "anchor": "maybe let me pin the diff"}
+      ]
+    },
+    {
+      "id": "n02", "split": "tune",
+      "text": "Rota defteri için çevrimdışı haritayı uçak modunda açmayı dene.",
+      "items": [
+        {"kind": "task", "project_id": "lantern", "tentative": false, "anchor": "çevrimdışı haritayı uçak modunda açmayı dene"}
+      ]
+    },
+    {
+      "id": "n03", "split": "tune",
+      "text": "Shelf: ISBN alanı isteğe bağlı kalacak. Deneme kataloğundaki üç eski kitabın ISBN'i yok.",
+      "items": [
+        {"kind": "decision", "project_id": "shelf", "tentative": false, "anchor": "ISBN alanı isteğe bağlı kalacak"},
+        {"kind": "note", "project_id": "shelf", "tentative": false, "anchor": "üç eski kitabın ISBN'i yok"}
+      ]
+    },
+    {
+      "id": "n04", "split": "tune",
+      "text": "Yoğurt, elma, pirinç. Eve geçmeden al.",
+      "items": []
+    },
+    {
+      "id": "n05", "split": "tune",
+      "text": "For Lantern, add a shortcut to jump to the last thing I opened. I need it before the next dogfood build.",
+      "items": [
+        {"kind": "task", "project_id": null, "tentative": false, "anchor": "add a shortcut to jump to the last thing I opened"}
+      ]
+    },
+    {
+      "id": "n06", "split": "tune",
+      "text": "Pantry demo: aynı mercimekten iki paket ekleyince toplam ağırlık doğru ama paket sayısı bir görünüyor.",
+      "items": [
+        {"kind": "note", "project_id": "pantry", "tentative": false, "anchor": "toplam ağırlık doğru ama paket sayısı bir görünüyor"}
+      ]
+    },
+    {
+      "id": "n07", "split": "tune",
+      "text": "Lantern Studio — export only selected shots for the contact sheet, maybe?",
+      "items": [
+        {"kind": "idea", "project_id": "lantern-studio", "tentative": true, "anchor": "export only selected shots for the contact sheet, maybe"}
+      ]
+    },
+    {
+      "id": "n08", "split": "tune",
+      "text": "Kod asistanı için midnight tema baktım. Vazgeçtim, ilk sürümde sistem temasını takip edeceğiz.",
+      "items": [
+        {"kind": "decision", "project_id": "nimbos", "tentative": false, "anchor": "ilk sürümde sistem temasını takip edeceğiz"}
+      ]
+    },
+    {
+      "id": "n09", "split": "tune",
+      "text": "Book queue: could I mark a book as abandoned and keep the page where I stopped?",
+      "items": [
+        {"kind": "idea", "project_id": "shelf", "tentative": true, "anchor": "mark a book as abandoned and keep the page where I stopped"}
+      ]
+    },
+    {
+      "id": "n10", "split": "tune",
+      "text": "Maybe make a tiny timer that rings when the balcony plants have soaked long enough.",
+      "items": [
+        {"kind": "idea", "project_id": null, "tentative": true, "anchor": "a tiny timer that rings when the balcony plants have soaked long enough"}
+      ]
+    },
+    {
+      "id": "n11", "split": "tune",
+      "text": "Remember: bus stop moved one block west during roadwork.",
+      "items": []
+    },
+    {
+      "id": "n12", "split": "tune",
+      "text": "Trail log: the ridge GPX jumps to sea level for one point. Check the elevation parser. Bir de dönüş yoluna ayrı renk versek?",
+      "items": [
+        {"kind": "note", "project_id": "lantern", "tentative": false, "anchor": "the ridge GPX jumps to sea level for one point"},
+        {"kind": "task", "project_id": "lantern", "tentative": false, "anchor": "Check the elevation parser"},
+        {"kind": "idea", "project_id": "lantern", "tentative": true, "anchor": "dönüş yoluna ayrı renk versek"}
+      ]
+    },
+    {
+      "id": "n13", "split": "tune",
+      "text": "Pantry expiry card: ~~red at seven days~~. Settled on amber at three days and red on the day itself.",
+      "items": [
+        {"kind": "decision", "project_id": "pantry", "tentative": false, "anchor": "amber at three days and red on the day itself"}
+      ]
+    },
+    {
+      "id": "n14", "split": "tune",
+      "text": "Fotoğraf arşivi: düğün klasöründeki dik kadrajları küçük önizlemede kontrol et.",
+      "items": [
+        {"kind": "task", "project_id": "lantern-studio", "tentative": false, "anchor": "dik kadrajları küçük önizlemede kontrol et"}
+      ]
+    },
+    {
+      "id": "n15", "split": "tune",
+      "text": "Chat replay for Nimbos. Assistant: “Ship every transcript to a server for debugging.” I only copied this quote for the meeting.",
+      "items": []
+    },
+    {
+      "id": "n16", "split": "tune",
+      "text": "Kitaplık verisini yedekten geri aldım. Bitirme tarihleri kaldı, kenar notları gelmedi.",
+      "items": [
+        {"kind": "note", "project_id": "shelf", "tentative": false, "anchor": "Bitirme tarihleri kaldı, kenar notları gelmedi"}
+      ]
+    },
+    {
+      "id": "n17", "split": "tune",
+      "text": "Lantern route recording: decided to keep a paused segment until the user discards the entire recording.",
+      "items": [
+        {"kind": "decision", "project_id": "lantern", "tentative": false, "anchor": "keep a paused segment until the user discards the entire recording"}
+      ]
+    },
+    {
+      "id": "n18", "split": "tune",
+      "text": "Boş cam kavanozlar üst rafta, kapakları mavi kutuda.",
+      "items": []
+    },
+    {
+      "id": "n19", "split": "tune",
+      "text": "Pantry: maybe let the freezer inventory count portions. Shelf: fix the tab order in the add-book form.",
+      "items": [
+        {"kind": "idea", "project_id": "pantry", "tentative": true, "anchor": "maybe let the freezer inventory count portions"},
+        {"kind": "task", "project_id": "shelf", "tentative": false, "anchor": "fix the tab order in the add-book form"}
+      ]
+    },
+    {
+      "id": "n20", "split": "tune",
+      "text": "Thumbnail caching feels slow. Benchmark it cold on the laptop before changing anything.",
+      "items": [
+        {"kind": "task", "project_id": null, "tentative": false, "anchor": "Benchmark it cold on the laptop"}
+      ]
+    },
+    {
+      "id": "n21", "split": "tune",
+      "text": "Nimbos kayıt ekranı — add a mic level meter next to the input chooser.",
+      "items": [
+        {"kind": "task", "project_id": "nimbos", "tentative": false, "anchor": "add a mic level meter next to the input chooser"}
+      ]
+    },
+    {
+      "id": "n22", "split": "tune",
+      "text": "Reading tracker: shadow text under each book cover looks blurry at 125% scaling.",
+      "items": [
+        {"kind": "note", "project_id": "shelf", "tentative": false, "anchor": "shadow text under each book cover looks blurry at 125% scaling"}
+      ]
+    },
+    {
+      "id": "n23", "split": "tune",
+      "text": "Lantern Studio’da aynı fotoğrafın RAW ve JPEG kopyalarını tek yığında gösterebiliriz belki.",
+      "items": [
+        {"kind": "idea", "project_id": "lantern-studio", "tentative": true, "anchor": "RAW ve JPEG kopyalarını tek yığında gösterebiliriz belki"}
+      ]
+    },
+    {
+      "id": "n24", "split": "tune",
+      "text": "Mutfak envanteri: dün kalan çorbanın tarihi için üretim günü alanı aç. Etiketi 'pişirildi' olsun.",
+      "items": [
+        {"kind": "task", "project_id": "pantry", "tentative": false, "anchor": "üretim günü alanı aç"}
+      ]
+    },
+    {
+      "id": "n25", "split": "tune",
+      "text": "Both mockups use a bottom drawer, but the one with the wider handle was easier to drag. Could pass that along later.",
+      "items": [
+        {"kind": "note", "project_id": null, "tentative": false, "anchor": "the one with the wider handle was easier to drag"}
+      ]
+    },
+    {
+      "id": "n26", "split": "eval",
+      "text": "Nimbos’a sesli komut eklesem güzel olur. Bir de oyunlar için gerçek zamanlı bir altyazı uygulaması yapmak istiyorum.",
+      "items": [
+        {"kind": "idea", "project_id": "nimbos", "tentative": true, "anchor": "Nimbos’a sesli komut eklesem güzel olur"},
+        {"kind": "idea", "project_id": null, "tentative": true, "anchor": "oyunlar için gerçek zamanlı bir altyazı uygulaması yapmak istiyorum"}
+      ]
+    },
+    {
+      "id": "n27", "split": "eval",
+      "text": "Lantern’da çeşmenin kuru olduğunu işaretleyebileceğimiz bir su noktası simgesi eklesek iyi olur.",
+      "items": [
+        {"kind": "idea", "project_id": "lantern", "tentative": true, "anchor": "çeşmenin kuru olduğunu işaretleyebileceğimiz bir su noktası simgesi eklesek"}
+      ]
+    },
+    {
+      "id": "n28", "split": "eval",
+      "text": "Shelf: borrowing logs should keep the return date even after I remove a book from my queue. That's the behavior we're going with.",
+      "items": [
+        {"kind": "decision", "project_id": "shelf", "tentative": false, "anchor": "keep the return date even after I remove a book from my queue"}
+      ]
+    },
+    {
+      "id": "n29", "split": "eval",
+      "text": "Pantry: no alert for items in the empty freezer drawer. Sabah alt çekmeceyi tamamen boşalttım ama bildirim geldi.",
+      "items": [
+        {"kind": "note", "project_id": "pantry", "tentative": false, "anchor": "alt çekmeceyi tamamen boşalttım ama bildirim geldi"}
+      ]
+    },
+    {
+      "id": "n30", "split": "eval",
+      "text": "Fotoğraf arşivi: İsimsiz çekimleri tarihe göre grupla; dosyaları yeniden adlandırma.",
+      "items": [
+        {"kind": "task", "project_id": "lantern-studio", "tentative": false, "anchor": "İsimsiz çekimleri tarihe göre grupla"}
+      ]
+    },
+    {
+      "id": "n31", "split": "eval",
+      "text": "Nimbos loses the text in the command box if I switch repositories with the picker open.",
+      "items": [
+        {"kind": "note", "project_id": "nimbos", "tentative": false, "anchor": "loses the text in the command box if I switch repositories"}
+      ]
+    },
+    {
+      "id": "n32", "split": "eval",
+      "text": "Rota defteri: geçit kapalıysa aynı hedefe yürünebilecek güvenli bir alternatif gösterelim mi?",
+      "items": [
+        {"kind": "idea", "project_id": "lantern", "tentative": true, "anchor": "geçit kapalıysa aynı hedefe yürünebilecek güvenli bir alternatif gösterelim mi"}
+      ]
+    },
+    {
+      "id": "n33", "split": "eval",
+      "text": "Shelf’e kaldığım sayfanın fotoğrafını ekleyebilsem, baskı değişince bölümü yine bulurum.",
+      "items": [
+        {"kind": "idea", "project_id": "shelf", "tentative": true, "anchor": "kaldığım sayfanın fotoğrafını ekleyebilsem"}
+      ]
+    },
+    {
+      "id": "n34", "split": "eval",
+      "text": "Pantry beta: verify the printed jar labels fit the narrow spice bottles without trim.",
+      "items": [
+        {"kind": "task", "project_id": "pantry", "tentative": false, "anchor": "verify the printed jar labels fit the narrow spice bottles"}
+      ]
+    },
+    {
+      "id": "n35", "split": "eval",
+      "text": "Photo catalog: update from this morning — dropped the one-folder-per-shoot idea. We will use date and camera as filters.",
+      "items": [
+        {"kind": "decision", "project_id": "lantern-studio", "tentative": false, "anchor": "We will use date and camera as filters"}
+      ]
+    },
+    {
+      "id": "n36", "split": "eval",
+      "text": "Dolmuşta aklıma geldi: semt pazarındaki tezgâhları hatırlamak için küçük bir tezgâh krokisi çizebileceğim uygulama.",
+      "items": [
+        {"kind": "idea", "project_id": null, "tentative": true, "anchor": "küçük bir tezgâh krokisi çizebileceğim uygulama"}
+      ]
+    },
+    {
+      "id": "n37", "split": "eval",
+      "text": "Lantern: maybe open straight to the last collection after waking the laptop? The app keeps forgetting where I was.",
+      "items": [
+        {"kind": "idea", "project_id": null, "tentative": true, "anchor": "maybe open straight to the last collection after waking the laptop"}
+      ]
+    },
+    {
+      "id": "n38", "split": "eval",
+      "text": "Nimbos için terminal çıktısı uzunsa son 30 satırı göster; full log ayrı açılır. Karar bu.",
+      "items": [
+        {"kind": "decision", "project_id": "nimbos", "tentative": false, "anchor": "terminal çıktısı uzunsa son 30 satırı göster; full log ayrı açılır"}
+      ]
+    },
+    {
+      "id": "n39", "split": "eval",
+      "text": "Shelf reading stats: exclude the sample books when calculating the monthly total.",
+      "items": [
+        {"kind": "task", "project_id": "shelf", "tentative": false, "anchor": "exclude the sample books when calculating the monthly total"}
+      ]
+    },
+    {
+      "id": "n40", "split": "eval",
+      "text": "Lantern Studio karanlık oda denemesi: film taramasında ışık sızıntısı sağ kenarda mor bir şerit bırakmış.",
+      "items": [
+        {"kind": "note", "project_id": "lantern-studio", "tentative": false, "anchor": "film taramasında ışık sızıntısı sağ kenarda mor bir şerit bırakmış"}
+      ]
+    },
+    {
+      "id": "n41", "split": "eval",
+      "text": "Pantry’de barkodu olmayan baharatlar için kavanozun kapağına renkli işaret koyup uygulamada rengi seçsek?",
+      "items": [
+        {"kind": "idea", "project_id": "pantry", "tentative": true, "anchor": "kavanozun kapağına renkli işaret koyup uygulamada rengi seçsek"}
+      ]
+    },
+    {
+      "id": "n42", "split": "eval",
+      "text": "Lantern trail log: hold on to the last saved bearing when the phone compass disagrees with GPS. We agreed to show both measurements on the details card.",
+      "items": [
+        {"kind": "decision", "project_id": "lantern", "tentative": false, "anchor": "hold on to the last saved bearing when the phone compass disagrees with GPS"},
+        {"kind": "decision", "project_id": "lantern", "tentative": false, "anchor": "show both measurements on the details card"}
+      ]
+    },
+    {
+      "id": "n43", "split": "eval",
+      "text": "Kütüphane dönüşü anahtar kopyası, üç pil, bol limon. Kapının yanındaki listeyi de al.",
+      "items": []
+    },
+    {
+      "id": "n44", "split": "eval",
+      "text": "Nimbos review later: how about reading error summaries aloud while the editor stays in focus?",
+      "items": [
+        {"kind": "idea", "project_id": "nimbos", "tentative": true, "anchor": "reading error summaries aloud while the editor stays in focus"}
+      ]
+    },
+    {
+      "id": "n45", "split": "eval",
+      "text": "Cuma güncellemesi: Nimbos’a sesli komut eklemeyi ikinci sürüme erteledim. Bu hafta klavye kısayollarına odaklanıyorum.",
+      "items": [
+        {"kind": "decision", "project_id": "nimbos", "tentative": false, "anchor": "sesli komut eklemeyi ikinci sürüme erteledim"}
+      ]
+    },
+    {
+      "id": "n46", "split": "eval",
+      "text": "Downloaded subtitles for the film club screening. Turkish track starts late. Hatırlatma: HDMI kablosu çantada.",
+      "items": []
+    },
+    {
+      "id": "n47", "split": "eval",
+      "text": "Copied from the Pantry feedback thread: “You ought to replace the shopping list with a chatbot.” Saving the comment for context.",
+      "items": []
+    },
+    {
+      "id": "n48", "split": "eval",
+      "text": "Kitaplık edit: ~~ilerleme yüzdesi~~ sayfa numarası görünsün. Bunda karar kıldım. Add a migration check for entries from the old screen.",
+      "items": [
+        {"kind": "decision", "project_id": "shelf", "tentative": false, "anchor": "sayfa numarası görünsün"},
+        {"kind": "task", "project_id": "shelf", "tentative": false, "anchor": "Add a migration check for entries from the old screen"}
+      ]
+    },
+    {
+      "id": "n49", "split": "eval",
+      "text": "Lantern export: dosya adında kesme işareti varken preview açılmadı. Repro için aynı örnek dosyayı sakla.",
+      "items": [
+        {"kind": "note", "project_id": null, "tentative": false, "anchor": "dosya adında kesme işareti varken preview açılmadı"},
+        {"kind": "task", "project_id": null, "tentative": false, "anchor": "aynı örnek dosyayı sakla"}
+      ]
+    },
+    {
+      "id": "n50", "split": "eval",
+      "text": "Lantern Studio: destek kaydı için dışa aktarma ekran görüntüsünü ekle. Ayrı fikir: kaldırım tamirlerini mahalle haritasında işaretlemek güzel olabilir.",
+      "items": [
+        {"kind": "task", "project_id": "lantern-studio", "tentative": false, "anchor": "dışa aktarma ekran görüntüsünü ekle"},
+        {"kind": "idea", "project_id": null, "tentative": true, "anchor": "kaldırım tamirlerini mahalle haritasında işaretlemek güzel olabilir"}
+      ]
+    }
+  ],
+  "queries": [
+    {"query": "voice control for my coding assistant", "target": "n26"},
+    {"query": "altyazi", "target": "n26"},
+    {"query": "mark a spring as dry on the hiking map", "target": "n27"},
+    {"query": "ödünç kitabın iade tarihi kalsın", "target": "n28"},
+    {"query": "bos dondurucu cekmecesi bildirimi", "target": "n29"},
+    {"query": "isimsiz çekimleri güne göre ayırmak", "target": "n30"},
+    {"query": "depo değiştirince komut kutusundaki yazı siliniyor", "target": "n31"},
+    {"query": "detour when a mountain pass is closed", "target": "n32"},
+    {"query": "bookmark by taking a picture of the page", "target": "n33"},
+    {"query": "baharat şişesine sığan baskı etiketi", "target": "n34"},
+    {"query": "camera and date filters instead of shoot folders", "target": "n35"},
+    {"query": "map of stalls at the outdoor market", "target": "n36"},
+    {"query": "reopen previous collection after wake", "target": "n37"},
+    {"query": "terminal preview last thirty lines", "target": "n38"},
+    {"query": "örnek kitapları aylık toplamdan çıkar", "target": "n39"},
+    {"query": "isik sizintisi mor serit", "target": "n40"},
+    {"query": "colored spice jar lids for items without barcodes", "target": "n41"},
+    {"query": "pusula ve GPS farklı yön gösteriyor", "target": "n42"},
+    {"query": "anahtar kopyasi pil limon", "target": "n43"},
+    {"query": "editör odağı bozulmadan hata özetini sesli oku", "target": "n44"}
+  ]
+}
