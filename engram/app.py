@@ -14,6 +14,7 @@ from .conversations import import_conversations
 from .jobs import LocalJobs
 from .ask_ui import Ask
 from .memory_ui import Memory
+from .project_watch import ProjectWatch
 from .threads import thread_label, show_thread
 from .library import Library
 from .purge import purge
@@ -199,6 +200,7 @@ class App:
         self.footer = ttk.Label(root, padding=(22, 7), style="Muted.TLabel")
         self.footer.pack(side="bottom", fill="x")
         self.book = ttk.Notebook(root)
+        self.watch = ProjectWatch(self)
         self.book.pack(fill="both", expand=True, padx=20, pady=(10, 0))
         self.find = Find(self.book, self)
         self.status = Status(self.book, self)
@@ -487,7 +489,7 @@ class App:
             self.refresh()
 
     def evidence(self, revision_id, quote):
-        row = next((r for r in self.store.revisions() if r["id"] == revision_id), None)
+        row = self.store.db.execute("SELECT body,origin FROM revisions WHERE id=?", (revision_id,)).fetchone()
         if not row or quote not in row["body"]:
             raise ValueError("Evidence unavailable.")
         window = tk.Toplevel(self.root)
@@ -521,6 +523,7 @@ class App:
         self.changed()
 
     def reset(self):
+        self.watch.reset()
         self.generation += 1
         self.invalidate_memory()
         self.ask.clear()
@@ -546,6 +549,7 @@ class App:
             self.timer = self.root.after(5000, self.scan_now)
             return
         roots = self.store.get("roots", [])
+        self.watch.start()
         exclusions = self.store.get("exclusions", [])
         jobs = [(r, self.scanners.setdefault(r, Scanner())) for r in roots]
         self.busy = True
@@ -595,6 +599,7 @@ class App:
             self.timer = self.root.after(200 if generation != self.generation else 4500, self.scan_now)
 
     def close(self):
+        self.watch.stop.set()
         self.jobs.close()
         if self.timer:
             self.root.after_cancel(self.timer)

@@ -4,6 +4,7 @@ from tkinter import messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
 
+
 KINDS = ("idea", "task", "decision", "note")
 STATES = ("suggested", "open", "decided", "done", "postponed", "mentioned")
 
@@ -337,6 +338,7 @@ class Review(_LibraryView):
 
 class Projects(_LibraryView):
     def __init__(self, parent, app):
+        from .timeline_ui import show_timeline
         super().__init__(parent, app)
         directory = ttk.Frame(self)
         directory.pack(side="left", fill="both", padx=(0, 13))
@@ -354,6 +356,7 @@ class Projects(_LibraryView):
         self.heading = ttk.Label(header, style="Title.TLabel", wraplength=450)
         self.heading.pack(side="left", fill="x", expand=True)
         self.edit_project = _button(header, "Edit project", lambda: self._project_form(self._project()), side="right")
+        self.timeline = _button(header, "Timeline", lambda: show_timeline(app, self._project()["id"]), side="right")
         self.description = _text(detail, 2)
         self.description.pack(fill="x", pady=5)
         self.aliases = ttk.Label(detail, style="Muted.TLabel", wraplength=480)
@@ -362,6 +365,7 @@ class Projects(_LibraryView):
         _button(actions, "Add item", self.manual, primary=True)
         self.edit_item = _button(actions, "Edit item", self._edit)
         self.merge_item = _button(actions, "Merge item", self._merge)
+        _button(actions, "Track projects…", app.watch.manage, side="right")
         evidence = ttk.Frame(detail)
         evidence.pack(side="bottom", fill="x", pady=(6, 0))
         ttk.Label(evidence, text="Item evidence").pack(anchor="w", pady=(0, 3))
@@ -397,6 +401,7 @@ class Projects(_LibraryView):
         aliases = ", ".join(project["aliases"]) if project else ""
         self.aliases.configure(text=f"Aliases · {aliases}" if aliases else "")
         _enable(self.edit_project, bool(project))
+        _enable(self.timeline, bool(project))
         selected = _selected(self.items)
         self.items.delete(*self.items.get_children())
         for item in _ordered(self.library.items.values(), "title"):

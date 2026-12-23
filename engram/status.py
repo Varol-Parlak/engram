@@ -150,19 +150,21 @@ class Status(ttk.Frame):
                 (roots[0],),
             ).fetchone()[0]
         warnings = store.db.execute("SELECT COUNT(*) FROM revisions WHERE warning=1").fetchone()[0]
+        watching = store.get("project_root", "")
         self.metrics.configure(text="\n".join((
             f"Capture   {state}  ·  {self.app.pending} pending",
             f"Last scan   {_utc(store.get('last_scan'))}",
+            f"Project check   {_utc(store.get('project_check')) if watching else 'Tracking off'}",
             f"Phone inbox captured   {_utc(latest, 'None yet' if roots else 'Choose a folder')}",
             f"Last backup   {_utc(store.get('last_backup'))}",
             f"Sensitive-text warnings   {warnings}",
         )))
         self.pause.configure(text="Resume capture" if paused else "Pause capture")
-        self.rescan.state(["disabled" if paused or not roots or self.app.busy else "!disabled"])
+        self.rescan.state(["disabled" if paused or not (roots or watching) or self.app.busy else "!disabled"])
         self.restore.state(["disabled" if self.app.busy or self.app.importing else "!disabled"])
         self.startup.set(store.get("startup", False))
 
-        problems = tuple(self.app.problems)
+        problems = tuple(self.app.problems + self.app.watch.problems)
         if problems != self.problems:
             self.problems = problems
             self.problem_text.configure(state="normal")
@@ -190,6 +192,9 @@ class Status(ttk.Frame):
                 raise ValueError("Choose a folder.")
             if _overlaps(folder, self.app.home.resolve()):
                 raise ValueError("Choose a folder outside Engram’s data directory and its parents.")
+            watching = self.app.store.get("project_root", "")
+            if watching and _overlaps(folder, Path(watching)):
+                raise ValueError("Choose a folder separate from tracked projects.")
             if any(_overlaps(folder, Path(root).resolve()) for root in roots):
                 raise ValueError("Choose a folder that does not overlap another approved folder.")
         except (OSError, RuntimeError, ValueError) as error:
@@ -243,6 +248,7 @@ class Status(ttk.Frame):
         self._save_setting("paused", paused, "Capture paused." if paused else "Capture resumed.")
 
     def _rescan(self):
+        self.app.watch.start(manual=True)
         self.app.scan_now()
         self.refresh()
 
