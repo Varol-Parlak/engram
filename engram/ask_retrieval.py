@@ -6,7 +6,7 @@ from urllib.parse import unquote
 
 from .intelligence import cards, search_results
 from .search import fold, score
-from .store import sensitive
+from .store import passages, sensitive
 from .threads import thread_label
 
 
@@ -32,6 +32,9 @@ _DATE_PHRASE = re.compile(
 _ACTIVITY = re.compile(
     r"\b(?:over|changed|changes|happened|working|worked|work|updates?|updated|"
     r"degis\w*|neler|yaptim|yapildi|oldu|calistim|gelismeler|wrote|written|yazdim)\b"
+)
+_COMMITS = re.compile(
+    r"\b(?:git\s+(?:history|log|activity|commits?)|commits?\b(?!\s+to\b)|commitler\w*)\b"
 )
 _FOLLOWUP = re.compile(
     r"^(?:and|also|what about|how about|peki|ya)\b"
@@ -96,12 +99,59 @@ def _revision_ok(row, since, until):
             and _safe(row["body"]))
 
 
-def _ranked_rows(library, query, project, since, until, semantic, broad):
-    if query:
+def _git_reference(row):
+    return row["speaker"] == "reference" and row["origin"].startswith("git://")
+
+
+def _revision_label(library, row):
+    if _git_reference(row):
+        project = library.projects.get(row["root"].removeprefix("project:"))
+        return f"{project['name']} / Git commit" if project else "Git commit"
+    return unquote(thread_label(row["origin"]))
+
+
+def _browse(library, project, since, until, commits):
+    linked = {entry["revision_id"] for item in library.items.values()
+              if item["project_id"] == project for entry in item["evidence"]}
+    counts = Counter()
+    total = 0
+    for row in library.store.db.execute("""
+        SELECT r.*,s.root FROM revisions r JOIN sources s ON s.id=r.source_id
+        ORDER BY r.written DESC,r.rowid DESC
+    """):
+        group = row["source_id"]
+        if (counts[group] >= 2 or (commits and not _git_reference(row))
+                or (project and row["root"] != f"project:{project}" and (commits or row["id"] not in linked))
+                or not _revision_ok(row, since, until)):
+            continue
+        for offset, passage in passages(row["body"]):
+            yield dict(row, offset=offset, passage=passage)
+            counts[group] += 1
+            total += 1
+            if total >= 120:
+                return
+            if counts[group] >= 2:
+                break
+
+
+def _ranked_rows(library, query, project, since, until, semantic, broad, commits):
+    if query and not commits:
         yield from search_results(library, query, project=project, since=since, until=until,
                                   semantic=semantic, limit=120)
-    if broad:
-        yield from search_results(library, "", project=project, since=since, until=until, limit=120)
+    if broad or commits:
+        yield from _browse(library, project, since, until, commits)
+
+
+def _topic(text, has_range=False):
+    dated = _DATE_PHRASE.search(text)
+    recent = bool(dated or _RECENT.search(text))
+    content = _DATE_PHRASE.sub("", text) if dated else text
+    return _terms(_ACTIVITY.sub("", content) if recent or has_range else content), recent
+
+
+def is_followup(question):
+    normalized = fold(question).strip()
+    return bool(_FOLLOWUP.search(normalized) or not _topic(normalized)[0])
 
 
 def retrieve(library, question: str, *, project=None, since="", until="", history=(), semantic=()) -> list[dict]:
@@ -111,19 +161,21 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
         return []
 
     has_range = bool(since or until)
-    date_phrase = _DATE_PHRASE.search(normalized) if has_range else None
-    recent = bool(date_phrase or _RECENT.search(normalized))
-    content = _DATE_PHRASE.sub("", normalized) if date_phrase else normalized
-    current_terms = _terms(_ACTIVITY.sub("", content) if recent or has_range else content)
+    commits = bool(_COMMITS.search(normalized))
+    current_terms, recent = _topic(_COMMITS.sub("", normalized) if commits else normalized, has_range)
     named = _named_projects(library, normalized)
     context = ""
     if not named and (_FOLLOWUP.search(normalized) or not current_terms or _RECENT.search(normalized)):
         for turn in reversed(tuple(history)[-4:]):
             previous = _question_from(turn)
-            if previous and _safe(previous) and _terms(previous):
-                context = _terms(previous)
-                named = _named_projects(library, fold(previous))
-                break
+            if previous and _safe(previous):
+                previous = fold(previous)
+                previous_commits = bool(_COMMITS.search(previous))
+                context, _ = _topic(_COMMITS.sub("", previous), has_range or recent)
+                named = _named_projects(library, previous)
+                if context or named or previous_commits:
+                    commits = commits or (not current_terms and previous_commits)
+                    break
 
     focus = {project} if project else set(named)
     query = " ".join(filter(None, (current_terms, context)))
@@ -134,7 +186,7 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
     for name in named.values():
         topic = re.sub(rf"(?<!\w){re.escape(fold(name))}(?:['’][^\W_]+)?(?!\w)", "", topic)
     topical_terms = _terms(topic)
-    broad = ((recent or has_range) and not query) or bool(focus and not topical_terms)
+    broad = ((recent or has_range or commits) and not query) or bool(focus and not topical_terms)
 
     semantic = tuple(semantic)
     vector_matches = {
@@ -158,7 +210,7 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
     revision_query = """SELECT r.*,s.path,s.root,s.deleted FROM revisions r
                         JOIN sources s ON s.id=r.source_id WHERE r.id=?"""
     for key, title, pid, body in cards(library):
-        if (project and pid != project) or (context and focus and pid not in focus) or not _safe(body):
+        if commits or (project and pid != project) or (context and focus and pid not in focus) or not _safe(body):
             continue
         kind, ident = key.split(":", 1)
         matching = score(query, body) if query else 0
@@ -178,13 +230,13 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
                 rid, quote = entry["revision_id"], entry["quote"]
                 row = library.store.db.execute(revision_query, (rid,)).fetchone()
                 if row and _revision_ok(row, since, until) and quote in row["body"]:
-                    origin = unquote(thread_label(row["origin"]))
+                    origin = _revision_label(library, row)
                     add(_source(f"{label} / {origin}", _excerpt(quote, query), row["speaker"],
                                 row["written"], rid, pid, ident),
                         relevance + 0.5 + (row["speaker"] == role), row["source_id"])
 
-    search_project = project or (next(iter(focus)) if broad and len(focus) == 1 else None)
-    for row in _ranked_rows(library, query, search_project, since, until, usable_semantic, broad):
+    search_project = project or (next(iter(focus)) if (broad or commits) and len(focus) == 1 else None)
+    for row in _ranked_rows(library, query, search_project, since, until, usable_semantic, broad, commits):
         if row.get("card"):
             continue
         rid = row["id"]
@@ -202,7 +254,7 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
             pid = link[1]["project_id"] if link else None
         if project:
             pid = project
-        origin = unquote(thread_label(row["origin"]))
+        origin = _revision_label(library, row)
         if focus and pid not in focus:
             mentioned = focus & _named_projects(library, fold(f"{origin}\n{row['body']}")).keys()
             if not mentioned or (pid and context):

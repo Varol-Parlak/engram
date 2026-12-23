@@ -76,6 +76,34 @@ class AskRetrievalTests(unittest.TestCase):
             rows = retrieve(self.library, question, since="2025-02-01", until="2025-04-01")
             self.assertEqual([row["revision_id"] for row in rows], [newest, older])
 
+    def test_commit_question_returns_in_scope_git_evidence_with_readable_provenance(self):
+        body = "aaaaaaaaaaaa Widen the table margins."
+        commit = self.save(f"git://{self.cedar}/{'a' * 40}", body, project=self.cedar, speaker="reference")
+        self.save(f"git://{self.beacon}/{'b' * 40}", "bbbbbbbbbbbb Align labels.",
+                  project=self.beacon, speaker="reference")
+        self.save(f"git://{self.cedar}/{'c' * 40}", "cccccccccccc Add a list.",
+                  project=self.cedar, speaker="reference", day="2025-02-20")
+        self.save("README.md", "The latest Git commit added a new menu.",
+                  project=self.cedar, speaker="reference")
+        rows = retrieve(self.library, "What are the latest Git commits?", project=self.cedar,
+                        since="2025-03-01", until="2025-03-31")
+        self.assertEqual([row["revision_id"] for row in rows], [commit])
+        self.assertEqual((rows[0]["label"], rows[0]["text"]), ("Cedar / Git commit", body))
+
+        decision = self.save("plans.md", "I commit to testing the backup.", project=self.cedar)
+        rows = retrieve(self.library, "What did I commit to testing?", project=self.cedar)
+        self.assertIn(decision, [row["revision_id"] for row in rows])
+
+    def test_long_readme_cannot_crowd_out_a_commit_in_broad_activity(self):
+        commit = self.save(f"git://{self.cedar}/{'a' * 40}", "aaaaaaaaaaaa Widen the table margins.",
+                           project=self.cedar, speaker="reference")
+        readme = self.save("README.md", "\n".join(f"Readme paragraph {n}" for n in range(150)),
+                           project=self.cedar, speaker="reference", day="2025-03-07")
+        rows = retrieve(self.library, "What changed?", project=self.cedar,
+                        since="2025-03-01", until="2025-03-31")
+        self.assertIn(commit, [row["revision_id"] for row in rows])
+        self.assertLessEqual(sum(row["revision_id"] == readme for row in rows), 2)
+
     def test_weak_semantic_hits_and_unknown_questions_are_empty(self):
         rid = self.save("other", "The picnic starts at noon.")
         self.assertEqual(retrieve(self.library, "When is launch?", semantic=[(f"r:{rid}", 0, 0.45)]), [])

@@ -6,8 +6,9 @@ from threading import Event
 import unittest
 from unittest.mock import patch
 
-from engram.local_model import ModelUnavailable
 from datetime import date
+from engram.library import Library
+from engram.local_model import ModelUnavailable
 from engram.questions import respond, relative_start
 from engram.store import Store
 
@@ -60,3 +61,21 @@ class QuestionTests(unittest.TestCase):
         with closing(Store.reader(self.path)) as store:
             self.assertEqual(len(store.revisions()), 1)
             self.assertEqual(store.db.execute("SELECT COUNT(*) FROM events").fetchone()[0], 0)
+
+    def test_followup_carries_the_previous_relative_window(self):
+        with closing(Store(self.path)) as store:
+            cedar = Library(store).project("Cedar", "Synthetic project.")
+            root = f"project:{cedar}"
+            old = store.capture(f"git://{cedar}/{'a' * 40}", "aaaaaaaaaaaa Set an earlier palette.",
+                                root=root, speaker="reference", written="2025-01-08")
+            new = store.capture(f"git://{cedar}/{'b' * 40}", "bbbbbbbbbbbb Widen the table margins.",
+                                root=root, speaker="reference", written="2025-03-08")
+        history = [("What changed in Cedar over the past month?", "The table margins widened.")]
+        with patch("engram.questions.date", wraps=date) as calendar, patch(
+                "engram.questions.answer_model.answer", return_value=[]):
+            calendar.today.return_value = date(2025, 3, 31)
+            followed = respond(self.path, "And the latest?", history=history)
+            overridden = respond(self.path, "And the latest?", history=history,
+                                 since="2025-01-01", until="2025-01-31")
+        self.assertEqual([source["revision_id"] for source in followed["sources"]], [new])
+        self.assertEqual([source["revision_id"] for source in overridden["sources"]], [old])

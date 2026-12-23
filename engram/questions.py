@@ -47,11 +47,17 @@ def respond(database, question, project=None, since="", until="", history=(), ca
             raise ValueError
     except ValueError:
         return result("Check the date range. Use YYYY-MM-DD.")
-    if not since and not until:
-        since = relative_start(question, date.today())
-        if since:
-            until = date.today().isoformat()
     history = list(history)[-4:]
+    if not since and not until:
+        today = date.today()
+        since = relative_start(question, today)
+        if not since and ask_retrieval.is_followup(question):
+            for previous, _ in reversed(history):
+                since = relative_start(previous, today)
+                if since or not ask_retrieval.is_followup(previous):
+                    break
+        if since:
+            until = today.isoformat()
     query = question
     if history and len(question.split()) <= 7:
         query += " " + history[-1][0][:200]
