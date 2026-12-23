@@ -22,7 +22,8 @@ def local_projects(parent):
 def readme(parent, name):
     base = Path(parent).resolve(strict=True)
     directory = base / name
-    if directory.parent != base or directory.is_symlink() or directory.is_junction():
+    if (not directory.is_relative_to(base) or directory.resolve() != directory
+            or ".." in Path(name).parts or directory.is_symlink() or directory.is_junction()):
         raise ValueError("Invalid project directory")
     for filename in ("README.md", "README.txt", "README"):
         path = directory / filename
