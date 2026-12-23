@@ -118,6 +118,18 @@ class AnswerModelTests(unittest.TestCase):
         self.assertEqual(visible[-1]["question"], history[-1][0])
         self.assertNotIn("Beacon", json.dumps(visible))
 
+    def test_verbose_latest_reply_leaves_room_for_followup_anchor(self):
+        anchor = ("Where was the Cedar lantern route mapped?", "In a planning note.")
+        latest = ("And what else about it?", "The team kept meeting to discuss the plan. " * 40)
+        history = [anchor] + [("And then?", "No additional updates.")] * 5 + [latest]
+        with patch.object(local_model, "_post", return_value=chat_response()) as post:
+            answer_model.answer("And how does it end?", [source("The route ends at Bronze Pier.")],
+                                history, settings=model_settings.Settings(num_ctx=2048))
+        _, payload = post.call_args.args
+        visible = json.loads(payload["messages"][1]["content"])["history"]
+        self.assertEqual(visible[0]["question"], anchor[0])
+        self.assertEqual(visible[-1]["question"], latest[0])
+
     def test_question_that_cannot_fit_is_never_truncated_and_sent(self):
         with patch.object(local_model, "_post") as post:
             with self.assertRaises(answer_model.ContextLimit):

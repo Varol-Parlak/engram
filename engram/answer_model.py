@@ -95,18 +95,22 @@ def _clip_history(text, limit):
 def _pack_history(history, context, budget):
     """Prioritize the last turn and the question that established its topic."""
     recent = list(range(len(history) - 1, max(-1, len(history) - 4), -1))
+    anchor = None
     if context and recent:
         anchor = next((index for index in range(len(history) - 1, -1, -1)
                        if history[index][0] == context[0]), None)
-        if anchor is not None and anchor not in recent:
+        if anchor is not None and anchor != recent[0]:
+            if anchor in recent:
+                recent.remove(anchor)
             recent.insert(1, anchor)
     packed = {}
-    for index in recent:
+    for offset, index in enumerate(recent):
         question, reply = history[index]
+        allowance = budget * 2 // 3 if not offset and anchor is not None and anchor != index else budget
         for limit in (740, 360, 160, 72):
             entry = {"question": _clip_history(question, limit), "answer": _clip_history(reply, limit)}
             cost = model_settings.estimate_tokens(_content(entry)) + 1
-            if cost <= budget:
+            if cost <= allowance:
                 packed[index] = entry
                 budget -= cost
                 break
@@ -216,7 +220,7 @@ def answer(question: str, sources: list[dict], history: list[tuple[str, str]],
                 or not isinstance(quote, str) or not any(char.isalnum() for char in quote)
                 or quote not in visible[source]["text"]):
             continue
-        key = fold(" ".join(text.split())).rstrip(".!?")
+        key = " ".join(text.casefold().split()).rstrip(".!?")
         if key in seen:
             continue
         seen.add(key)
