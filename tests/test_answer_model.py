@@ -14,6 +14,20 @@ def chat_response(*claims):
 
 
 class AnswerModelTests(unittest.TestCase):
+    def test_thinking_draft_is_not_evidence_and_reasoning_stays_private(self):
+        draft = {"done": True, "message": {"thinking": "private reasoning", "content": "It took two days."}}
+        invented = dict(source=1, text="It took two days.", quote="It took two days.")
+        real = dict(source=1, text="It took {value}.", quote="The trip lasted three days.", value="three days")
+        with patch.object(local_model, "_post", side_effect=[draft, chat_response(invented, real)]) as post:
+            answer = answer_model.answer("How long was the trip?", [source(real["quote"])], [],
+                                         model_settings.Settings(think=True))
+        self.assertEqual(answer, [dict(source=1, quote=real["quote"], text="It took three days.")])
+        final = post.call_args.args[1]
+        self.assertEqual(final["format"]["properties"]["claims"]["items"]["required"],
+                         ["text", "source", "quote"])
+        self.assertNotIn("private reasoning", json.dumps(final))
+        self.assertEqual(json.loads(final["messages"][1]["content"])["draft"], "It took two days.")
+
     def test_answer_value_is_copied_from_its_own_verified_quote(self):
         quote = "We chose River Inn for the retreat."
         claim = dict(source=1, text="Buluşma yeri {value}.", value="River Inn", quote=quote)
@@ -33,7 +47,8 @@ class AnswerModelTests(unittest.TestCase):
         first, second = (call.args[1] for call in post.call_args_list)
         self.assertTrue(first["think"])
         self.assertFalse(second["think"])
-        self.assertEqual(first["messages"], second["messages"])
+        self.assertNotIn("format", first)
+        self.assertNotIn("draft", json.loads(second["messages"][1]["content"]))
         self.assertLessEqual(second["options"]["num_predict"], first["options"]["num_predict"])
 
     def test_search_translation_never_thinks_or_uses_history(self):
@@ -123,9 +138,10 @@ class AnswerModelTests(unittest.TestCase):
         system, content = (message["content"] for message in payload["messages"])
         self.assertEqual(json.loads(content)["question"], question)
         self.assertEqual(payload["model"], settings.model)
-        self.assertTrue(payload["think"])
+        self.assertTrue(post.call_args_list[0].args[1]["think"])
+        self.assertFalse(payload["think"])
         self.assertEqual(payload["options"]["num_batch"], 32)
-        self.assertGreater(payload["options"]["num_predict"], 1200)
+        self.assertGreater(post.call_args_list[0].args[1]["options"]["num_predict"], 1200)
         self.assertLessEqual(model_settings.estimate_tokens(content), model_settings.input_budget(
             settings, system, payload["options"]["num_predict"]))
         self.assertIn("English", system)
