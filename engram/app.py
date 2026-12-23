@@ -1,0 +1,256 @@
+"""Desktop application. Only the Tk thread changes the store and widgets."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from pathlib import Path
+import sqlite3
+import tkinter as tk
+from tkinter import messagebox, ttk
+from tkinter.scrolledtext import ScrolledText
+
+from . import windows
+from .recovery import daily_backup
+from .scanner import Scanner
+from .status import Status
+from .store import Store, now
+
+INK, MUTED, PAPER, BLUE = "#192a40", "#576981", "#f3f6f9", "#235dba"
+
+
+def theme(root):
+    style = ttk.Style(root)
+    style.theme_use("clam")
+    root.option_add("*Font", "{Segoe UI} 10")
+    style.configure(".", background=PAPER, foreground=INK, font=("Segoe UI", 10))
+    style.configure("Title.TLabel", font=("Segoe UI Semibold", 17))
+    style.configure("Muted.TLabel", foreground=MUTED)
+    style.configure("TButton", background="#e3eaf2", padding=(11, 6), borderwidth=0)
+    style.map("TButton", background=[("active", "#d6e1ed")])
+    style.configure("Accent.TButton", background=BLUE, foreground="white")
+    style.map("Accent.TButton", background=[("active", "#174789")])
+    style.configure("TNotebook", borderwidth=0, tabmargins=0)
+    style.configure("TNotebook.Tab", padding=(20, 10), background=PAPER)
+    style.map("TNotebook.Tab", foreground=[("selected", BLUE)], background=[("selected", "white")])
+    style.configure("Treeview", background="white", fieldbackground="white", rowheight=32, borderwidth=0)
+    style.map("Treeview", background=[("selected", "#dce9fc")], foreground=[("selected", "#153d77")])
+    style.configure("Treeview.Heading", background="#e5ebf1", font=("Segoe UI Semibold", 10))
+    style.configure("TEntry", padding=6, fieldbackground="white")
+    style.configure("TCombobox", padding=5)
+
+
+class Find(ttk.Frame):
+    def __init__(self, parent, app):
+        super().__init__(parent, padding=(5, 15))
+        self.app = app
+        self.query = tk.StringVar()
+        self.entry = ttk.Entry(self, textvariable=self.query, font=("Segoe UI", 15))
+        self.entry.pack(fill="x")
+        filters = ttk.Frame(self)
+        filters.pack(fill="x", pady=9)
+        self.source, self.since, self.until = [tk.StringVar() for _ in range(3)]
+        for label, var, width in (("Source", self.source, 20), ("From", self.since, 11), ("To", self.until, 11)):
+            ttk.Label(filters, text=label, style="Muted.TLabel").pack(side="left", padx=(0, 6))
+            ttk.Entry(filters, textvariable=var, width=width).pack(side="left", padx=(0, 12))
+        ttk.Label(filters, text="YYYY-MM-DD", style="Muted.TLabel").pack(side="left")
+        self.filters = filters
+        self.actions = ttk.Frame(self)
+        self.actions.pack(side="bottom", fill="x", pady=(8, 0))
+        self.summary = ttk.Label(self.actions, style="Muted.TLabel")
+        self.summary.pack(side="left")
+        self.panes = ttk.Panedwindow(self, orient="horizontal")
+        self.panes.pack(fill="both", expand=True)
+        left = ttk.Frame(self.panes)
+        right = ttk.Frame(self.panes, padding=(14, 0, 0, 0))
+        self.panes.add(left, weight=5)
+        self.panes.add(right, weight=4)
+        self.list = ttk.Treeview(left, columns=("date", "text"), show="headings", selectmode="browse")
+        for key, label, width in (("date", "Written", 104), ("text", "Matching passage", 340)):
+            self.list.heading(key, text=label, anchor="w")
+            self.list.column(key, width=width, stretch=key == "text")
+        bar = ttk.Scrollbar(left, command=self.list.yview)
+        bar.pack(side="right", fill="y")
+        self.list.configure(yscrollcommand=bar.set)
+        self.list.pack(fill="both", expand=True)
+        self.meta = ttk.Label(right, wraplength=380, style="Muted.TLabel")
+        self.meta.pack(fill="x", pady=(0, 8))
+        self.preview = ScrolledText(right, width=35, height=8, wrap="word", font=("Segoe UI", 11),
+                                    bg="white", fg=INK, relief="flat", padx=14, pady=12, spacing3=6)
+        self.preview.pack(fill="both", expand=True)
+        self.preview.tag_configure("match", background="#ffebae")
+        self.pending = None
+        self.ids = None
+        self.rows = []
+        self.list.bind("<<TreeviewSelect>>", lambda e: self.display(self.selected()))
+        self.list.bind("<Return>", lambda e: self.preview.focus_set())
+        self.entry.bind("<Down>", lambda e: self.list.focus_set())
+        self.entry.bind("<Return>", lambda e: self.list.focus_set())
+        for var in (self.query, self.source, self.since, self.until):
+            var.trace_add("write", self.schedule)
+
+    def schedule(self, *_):
+        if self.pending:
+            self.after_cancel(self.pending)
+        self.pending = self.after(125, self.refresh)
+
+    def selected(self):
+        selection = self.list.selection()
+        return self.rows[int(selection[0])] if selection else None
+
+    def refresh(self):
+        self.pending = None
+        try:
+            for value in (self.since.get(), self.until.get()):
+                if value:
+                    date.fromisoformat(value)
+        except ValueError:
+            self.summary.config(text="Use YYYY-MM-DD for dates")
+            return
+        self.rows = self.app.store.find(self.query.get(), source=self.source.get(), since=self.since.get(),
+                                        until=self.until.get(), ids=self.ids)
+        self.list.delete(*self.list.get_children())
+        for i, row in enumerate(self.rows):
+            self.list.insert("", "end", iid=str(i), values=(row["written"][:10] + (" ?" if row["uncertain"] else ""),
+                                                          row["passage"][:300]))
+        self.summary.config(text=f"{len(self.rows)} passages shown  ·  ? estimated date  ·  Ctrl+L to search")
+        if self.rows:
+            self.list.selection_set("0")
+            self.list.focus("0")
+        self.display(self.selected())
+
+    def display(self, row):
+        self.preview.config(state="normal")
+        self.preview.delete("1.0", "end")
+        if row:
+            flags = ("  ·  Deleted" if row["deleted"] else "") + ("  ·  Possible secret" if row["warning"] else "")
+            self.meta.config(text=f"{row['origin']}\n{row['speaker']}  ·  Captured {row['captured']}{flags}")
+            self.preview.insert("1.0", row["body"])
+            start = "1.0 + %d chars" % row["offset"]
+            self.preview.tag_add("match", start, start + " + %d chars" % len(row["passage"]))
+            self.preview.see(start)
+        else:
+            self.meta.config(text="No matching passages")
+            self.preview.insert("1.0", "Choose an inbox in Status to start capturing notes, or adjust the filters.")
+        self.preview.config(state="disabled")
+
+
+class App:
+    def __init__(self, root, home, *, tray=False, shell=True):
+        self.root, self.home = root, Path(home)
+        self.store = Store(self.home / "engram.sqlite")
+        self.problems, self.pending, self.busy = [], 0, False
+        self.scanners, self.generation = {}, 0
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.timer = None
+        root.title("Engram")
+        root.geometry("1120x760")
+        root.minsize(990, 690)
+        theme(root)
+        header = tk.Frame(root, bg=INK, padx=23, pady=10)
+        header.pack(fill="x")
+        tk.Label(header, text="Engram", font=("Segoe UI Semibold", 17), bg=INK, fg="white").pack(side="left")
+        tk.Label(header, text="LOCAL LIBRARY", font=("Segoe UI", 9, "bold"), bg=INK,
+                 fg="#a8cafa").pack(side="left", padx=20)
+        tk.Button(header, text="Exit", relief="flat", bg=INK, fg="white", command=self.close).pack(side="right")
+        self.footer = ttk.Label(root, padding=(22, 7), style="Muted.TLabel")
+        self.footer.pack(side="bottom", fill="x")
+        self.book = ttk.Notebook(root)
+        self.book.pack(fill="both", expand=True, padx=20, pady=(10, 0))
+        self.find = Find(self.book, self)
+        self.status = Status(self.book, self)
+        self.book.add(self.find, text="Search")
+        self.book.add(self.status, text="Status")
+        self.cleanup = None
+        if shell:
+            try:
+                self.cleanup = windows.start_shell(root, self.show, self.close)
+            except OSError:
+                self.notice("Tray unavailable. Closing the window will exit Engram.")
+        root.protocol("WM_DELETE_WINDOW", root.withdraw if self.cleanup else self.close)
+        root.bind("<Control-l>", lambda e: self.show())
+        root.bind("<Escape>", lambda e: root.withdraw() if self.cleanup else None)
+        root.report_callback_exception = self.on_error
+        self.refresh()
+        if not self.store.get("roots", []):
+            self.book.select(self.status)
+        if tray and self.cleanup:
+            root.withdraw()
+        self.timer = root.after(100, self.scan_now)
+
+    def on_error(self, kind, value, tb):
+        messagebox.showerror("Engram", f"Operation failed ({kind.__name__}). Check the folder and try again.")
+
+    def notice(self, text):
+        self.footer.config(text=text)
+
+    def show(self):
+        self.root.deiconify()
+        self.root.lift()
+        self.book.select(self.find)
+        self.find.entry.focus_force()
+        self.find.entry.selection_range(0, "end")
+
+    def refresh(self):
+        self.find.refresh()
+        self.status.refresh()
+
+    def reset(self):
+        self.generation += 1
+        self.scanners = {}
+        self.problems, self.pending = [], 0
+        self.refresh()
+        self.scan_now()
+
+    def scan_now(self):
+        if self.busy:
+            return
+        if self.timer:
+            self.root.after_cancel(self.timer)
+        if self.store.get("paused", False):
+            self.notice("Paused  ·  Your saved passages remain searchable.")
+            self.timer = self.root.after(5000, self.scan_now)
+            return
+        roots = self.store.get("roots", [])
+        exclusions = self.store.get("exclusions", [])
+        jobs = [(r, self.scanners.setdefault(r, Scanner())) for r in roots]
+        self.busy = True
+        future = self.pool.submit(lambda: [(r, s.scan(Path(r), exclusions)) for r, s in jobs])
+        self.finish_scan(future, self.generation)
+
+    def finish_scan(self, future, generation):
+        if not future.done():
+            self.timer = self.root.after(100, self.finish_scan, future, generation)
+            return
+        try:
+            if generation != self.generation:
+                return
+            added, self.problems, self.pending = [], [], 0
+            for folder, scan in future.result():
+                added.extend(self.store.reconcile(folder, scan))
+                self.problems.extend(scan.problems)
+                self.pending += scan.pending
+            if self.store.get("roots", []):
+                self.store.set("last_scan", now())
+            if added:
+                self.find.refresh()
+            if not windows.on_battery() and not windows.heavy_load():
+                if (self.store.get("last_backup", "")[:10] != now()[:10]
+                        and self.store.db.execute("SELECT 1 FROM revisions UNION ALL SELECT 1 FROM events LIMIT 1").fetchone()):
+                    daily_backup(self.store, self.home / "backups")
+                    self.store.set("last_backup", now())
+            self.notice(f"{len(added)} new revisions  ·  {self.pending} settling  ·  "
+                        f"{len(self.problems)} issues  ·  Ctrl+Alt+Space for quick search")
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self.problems.append(f"Scan or backup failed ({type(exc).__name__})")
+            self.notice("Check Status for scan or backup errors.")
+        finally:
+            self.busy = False
+            self.status.refresh()
+            self.timer = self.root.after(200 if generation != self.generation else 4500, self.scan_now)
+
+    def close(self):
+        if self.timer:
+            self.root.after_cancel(self.timer)
+        if self.cleanup:
+            self.cleanup()
+        self.pool.shutdown(wait=False, cancel_futures=True)
+        self.store.close()
+        self.root.destroy()
