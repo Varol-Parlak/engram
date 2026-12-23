@@ -1,0 +1,131 @@
+from pathlib import Path
+import struct
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import engram
+from engram.vectors import VectorIndex
+
+
+class FakeModelError(Exception):
+    pass
+
+
+class FakeModelUnavailable(FakeModelError):
+    pass
+
+
+class VectorIndexTests(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.path = Path(directory) / "vectors.sqlite3"
+        self.model = SimpleNamespace(EMBED_MODEL="synthetic-v1", ModelError=FakeModelError,
+                                     ModelUnavailable=FakeModelUnavailable,
+                                     embed=Mock(side_effect=self.embed))
+        self.enterContext(patch.object(engram, "local_model", self.model, create=True))
+        self.index = VectorIndex(self.path)
+        self.addCleanup(self.index.close)
+
+    @staticmethod
+    def embed(texts, *, query=False):
+        if query:
+            return [[12, 0]]
+        if "bad" in texts:
+            raise FakeModelError("invalid input")
+        return [[3, 4] if text.startswith("near") else [-1, 0] for text in texts]
+
+    def test_persists_float32_vectors_and_returns_ranked_cosine(self):
+        records = {"r:short": "near", "r:other": "different"}
+        self.assertEqual(self.index.sync(records), {"total": 2, "indexed": 2, "pending": 0, "failed": 0})
+        blob = self.index.db.execute("SELECT vector FROM chunks WHERE key='r:short'").fetchone()[0]
+        self.assertEqual(blob, struct.pack("<2f", 0.6, 0.8))
+        self.assertNotIn(b"different", self.path.read_bytes())
+        reopened = VectorIndex(self.path)
+        self.addCleanup(reopened.close)
+        self.model.embed.reset_mock()
+        self.assertEqual(reopened.sync(records)["indexed"], 2)
+        self.model.embed.assert_not_called()
+        hits = reopened.search("query")
+        self.assertEqual([hit[:2] for hit in hits], [("r:short", 0), ("r:other", 0)])
+        self.assertAlmostEqual(hits[0][2], 0.6)
+        self.assertAlmostEqual(hits[1][2], -1.0)
+
+    def test_unicode_chunks_overlap_and_sync_resumes_with_a_limit(self):
+        body = ("İ🙂" * 1420) + "son"
+        records = {"r:long": body}
+        self.assertEqual(self.index.sync(records, limit=0),
+                         {"total": 3, "indexed": 0, "pending": 3, "failed": 0})
+        self.model.embed.assert_not_called()
+        self.assertEqual(self.index.sync(records, limit=1)["pending"], 2)
+        self.model.embed.assert_called_once_with([body[:1400]])
+        self.assertEqual(self.index.sync(records, limit=2)["pending"], 0)
+        self.model.embed.assert_called_with([body[1200:2600], body[2400:]])
+        self.assertEqual([hit[1] for hit in self.index.search("query")], [0, 1200, 2400])
+
+    def test_replaces_changed_project_and_removes_orphans_before_inference(self):
+        self.index.sync({"p:a": "near", "r:b": "near"})
+        self.assertEqual(self.index.sync({"p:a": "changed"}, limit=0),
+                         {"total": 1, "indexed": 0, "pending": 1, "failed": 0})
+        self.assertEqual(self.index.search("query"), [])
+        self.index.sync({"p:a": "changed"})
+        self.assertEqual(self.index.search("query"), [("p:a", 0, -1.0)])
+        self.index.remove(iter(["p:a", "missing"]))
+        self.assertEqual(self.index.search("query"), [])
+        self.index.sync({"r:c": "near"})
+        self.index.clear()
+        self.assertEqual(self.index.search("query"), [])
+
+    def test_model_change_invalidates_cached_vectors_even_with_zero_limit(self):
+        records = {"r:a": "near"}
+        self.index.sync(records)
+        self.model.EMBED_MODEL = "synthetic-v2"
+        self.assertEqual(self.index.search("query"), [])
+        self.assertEqual(self.index.sync(records, limit=0)["pending"], 1)
+        self.assertEqual(self.index.search("query"), [])
+        self.assertEqual(self.index.sync(records)["indexed"], 1)
+        self.model.EMBED_FINGERPRINT = "new-weights"
+        self.assertEqual(self.index.search("query"), [])
+        self.assertEqual(self.index.sync(records, limit=0)["pending"], 1)
+
+    def test_failed_chunks_are_isolated_and_retried_on_source_change(self):
+        records = {"r:a": "bad", "r:b": "near"}
+        self.assertEqual(self.index.sync(records), {"total": 2, "indexed": 1, "pending": 0, "failed": 1})
+        self.assertEqual(self.model.embed.call_count, 4)
+        self.model.embed.reset_mock()
+        self.assertEqual(self.index.sync(records)["failed"], 1)
+        self.model.embed.assert_not_called()
+        self.assertEqual(self.index.sync({**records, "r:a": "fixed"})["indexed"], 2)
+
+    def test_failed_chunks_can_be_retried_without_rebuilding(self):
+        records = {"r:a": "bad", "r:b": "near"}
+        self.index.sync(records)
+        self.index.retry_failed()
+        self.model.embed.reset_mock(side_effect=True)
+        self.model.embed.return_value = [[1, 0]]
+        self.assertEqual(self.index.sync(records), {"total": 2, "indexed": 2, "pending": 0, "failed": 0})
+        self.model.embed.assert_called_once_with(["bad"])
+
+    def test_unavailable_model_leaves_chunks_pending_and_aborts_without_retry(self):
+        records = {"r:a": "near", "r:b": "different"}
+        self.model.embed.side_effect = FakeModelUnavailable("offline")
+        with self.assertRaises(FakeModelUnavailable):
+            self.index.sync(records)
+        self.model.embed.assert_called_once()
+        self.assertEqual(self.index.sync(records, limit=0),
+                         {"total": 2, "indexed": 0, "pending": 2, "failed": 0})
+        self.model.embed.side_effect = self.embed
+        self.assertEqual(self.index.sync(records)["indexed"], 2)
+
+    def test_remove_during_embedding_does_not_revive_removed_record(self):
+        second_index = VectorIndex(self.path)
+        self.addCleanup(second_index.close)
+
+        def remove_during_embed(texts):
+            second_index.remove(["r:a"])
+            return self.embed(texts)
+
+        self.model.embed.side_effect = remove_during_embed
+        self.assertEqual(self.index.sync({"r:a": "near"})["total"], 0)
+        self.model.embed.assert_called_once()
