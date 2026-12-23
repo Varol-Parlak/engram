@@ -1,0 +1,132 @@
+"""One Ollama job at a time. Submit immutable inputs and update Tk only on its own thread."""
+from concurrent.futures import ThreadPoolExecutor
+from time import monotonic
+import sqlite3
+
+from . import intelligence as ai, windows
+from .local_model import ModelError
+
+
+class LocalJobs:
+    def __init__(self, app, enabled):
+        self.app = app
+        self.enabled = enabled
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.path = ai.vector_path(app.store)
+        self.future = self.query = self.request = self.timer = None
+        self.dirty = True
+        self.retry = False
+        self.epoch = 0
+        self.backoff = 0
+        self.run_hints = True
+        self.labels = {}
+        if enabled:
+            self.timer = app.root.after(200, self.tick)
+
+    def invalidate(self, *, reset=False):
+        self.dirty = self.run_hints = True
+        if reset:
+            self.epoch += 1
+            self.request = self.query = None
+
+    def reindex(self):
+        self.backoff = 0
+        self.retry = self.dirty = self.run_hints = True
+        self.status("Embeddings queued")
+
+    def status(self, text):
+        self.app.ai_status.config(text=text)
+
+    def ask(self, rid):
+        prompt = self.app.library.prompt(rid)
+        if not prompt or not prompt[1]:
+            self.app.notice("Choose a user message without a sensitive-text warning.")
+            return
+        self.request = prompt
+        self.app.notice("Llama 3.1 · Suggestion queued for review")
+
+    def submit(self, job, context, fn, *args):
+        self.work = job, context, self.epoch
+        self.future = self.pool.submit(fn, *args)
+
+    def tick(self):
+        try:
+            self._poll()
+        finally:
+            self.timer = self.app.root.after(180 if self.future or self.dirty else 400, self.tick)
+
+    def _poll(self):
+        if self.future:
+            if not self.future.done():
+                return
+            future, self.future = self.future, None
+            job, context, epoch = self.work
+            if epoch == self.epoch:
+                try:
+                    self.finished(job, context, future.result())
+                except (ModelError, ValueError, OSError, sqlite3.Error):
+                    self.backoff = monotonic() + 60
+                    if job == "index":
+                        self.dirty = True
+                    if job == "suggest":
+                        self.app.notice("Llama unavailable or message too long. Try again or use offline rules.")
+                    self.status("Local AI paused · Check Ollama or retry")
+        app = self.app
+        if app.importing:
+            return
+        if self.query is not None:
+            q, self.query = self.query, None
+            self.submit("search", q, ai.lookup, self.path, q)
+            return
+        if self.request:
+            prompt, self.request = self.request, None
+            self.start_suggest(prompt, True)
+            return
+        if app.store.get("paused", False) or self.backoff > monotonic():
+            return
+        if not self.retry and (windows.on_battery() or windows.heavy_load()):
+            if self.dirty:
+                self.status("Indexing waits for AC power and lower load")
+            return
+        if self.dirty:
+            self.status("Nomic · Indexing locally…")
+            self.submit("index", None, ai.synchronize, self.path, ai.snapshot(app.library), 48, self.retry)
+            self.retry = self.dirty = False
+        elif self.run_hints and app.hints.get() and app.llama.get():
+            prompt = app.library.prompt()
+            if prompt is None:
+                self.run_hints = False
+            else:
+                self.start_suggest(prompt, False)
+
+    def start_suggest(self, prompt, manual):
+        rid, body = prompt
+        self.app.notice("Llama 3.1 · Reading a user passage locally…")
+        self.submit("suggest", (rid, manual), ai.suggest_record, body, list(self.app.library.projects.values()))
+
+    def finished(self, job, context, result):
+        app = self.app
+        if job == "search":
+            if app.find.query.get().strip() == context:
+                app.find.refresh(semantic=result)
+        elif job == "index":
+            self.dirty |= bool(result["pending"])
+            self.status(f"Nomic · {result['indexed']}/{result['total']} passages indexed"
+                        + (f" · {result['failed']} failed" if result["failed"] else ""))
+            if app.find.query.get().strip() and not self.dirty:
+                app.find.request_semantic()
+        else:
+            rid, manual = context
+            if not manual and (not app.hints.get() or not app.llama.get()):
+                return
+            count = app.library.queue_local(rid, result)
+            app.review.refresh()
+            app.book.tab(app.review, text=f"Review  ({len(app.library.proposals)})")
+            if manual and count:
+                app.book.select(app.review)
+            app.notice(f"Llama 3.1 · {count} new suggestions awaiting review")
+
+    def close(self):
+        if self.timer:
+            self.app.root.after_cancel(self.timer)
+        self.pool.shutdown(wait=False, cancel_futures=True)

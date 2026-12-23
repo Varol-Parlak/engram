@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 from . import policy
+from .intelligence import discard
 from .search import fold
 from .store import digest, now
 from .views import clear_generated, generate
@@ -23,6 +24,7 @@ def purge(library, source_id, folder: Path):
     # leaves all authoritative records available to rebuild the pages.
     if folder.exists():
         clear_generated(folder)
+    discard(store)
     with store.db as db:
         for event in library.events:
             data = json.loads(json.dumps(event["data"]))

@@ -1,5 +1,6 @@
 """Desktop application. Only the Tk thread changes the store and widgets."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 import sqlite3
@@ -7,7 +8,11 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from . import policy, windows, views
+from . import intelligence, policy, windows, views
+from .catalog import import_projects
+from .conversations import import_conversations
+from .jobs import LocalJobs
+from .threads import thread_label, show_thread
 from .library import Library
 from .purge import purge
 from .organize_ui import Projects, Review
@@ -83,7 +88,6 @@ class Find(ttk.Frame):
         self.preview.pack(fill="both", expand=True)
         self.preview.tag_configure("match", background="#ffebae")
         self.pending = None
-        self.ids = None
         self.rows = []
         self.list.bind("<<TreeviewSelect>>", lambda e: self.display(self.selected()))
         self.list.bind("<Return>", lambda e: self.preview.focus_set())
@@ -101,7 +105,11 @@ class Find(ttk.Frame):
         selection = self.list.selection()
         return self.rows[int(selection[0])] if selection else None
 
-    def refresh(self):
+    def request_semantic(self):
+        q = self.query.get().strip()
+        self.app.jobs.query = q if len(q) >= 2 and not q.startswith('"') else None
+
+    def refresh(self, semantic=None):
         self.pending = None
         try:
             for value in (self.since.get(), self.until.get()):
@@ -116,44 +124,62 @@ class Find(ttk.Frame):
         if self.project.get() not in names:
             self.project.current(0)
         pid = names.get(self.project.get())
-        self.ids = {ev["revision_id"] for item in lib.items.values() if item["project_id"] == pid
-                    for ev in item["evidence"]} if pid else None
-        self.rows = self.app.store.find(self.query.get(), source=self.source.get(), since=self.since.get(),
-                                        until=self.until.get(), ids=self.ids)
+        current = self.selected() if semantic is not None else None
+        self.rows = intelligence.search_results(lib, self.query.get(), self.source.get(), self.since.get(),
+                                                self.until.get(), pid, semantic or ())
+        if semantic is None:
+            self.request_semantic()
         self.list.delete(*self.list.get_children())
+        choice = "0"
         for i, row in enumerate(self.rows):
-            self.list.insert("", "end", iid=str(i), values=(row["written"][:10] + (" ?" if row["uncertain"] else ""),
-                                                          row["passage"][:300]))
-        self.summary.config(text=f"{len(self.rows)} passages shown  ·  ? estimated date  ·  Ctrl+L to search")
+            date_label = row["origin"] if row.get("card") else row["written"][:10] + (" ?" if row["uncertain"] else "")
+            self.list.insert("", "end", iid=str(i), values=(date_label, " ".join(row["passage"][:300].split())))
+            if current and self.list.focus_get() == self.list and (row["id"], row["offset"]) == (current["id"], current["offset"]):
+                choice = str(i)
+        mode = "Words + vectors" if semantic else "Words"
+        self.summary.config(text=f"{len(self.rows)} results  ·  {mode}  ·  ? estimated date")
         if self.rows:
-            self.list.selection_set("0")
-            self.list.focus("0")
+            self.list.selection_set(choice)
+            self.list.focus(choice)
+            self.list.see(choice)
         self.display(self.selected())
 
     def display(self, row):
+        is_card = bool(row and row.get("card"))
+        threaded = bool(row and thread_label(row["origin"]) != row["origin"])
+        self.app.file_button.config(state="normal" if row else "disabled",
+                                    text="Open project" if is_card else "File passage…")
+        self.app.thread_button.config(state="normal" if threaded else "disabled")
+        self.app.purge_button.config(state="normal" if row and not is_card else "disabled")
+        self.app.ask_button.config(state="normal" if row and row["speaker"] == "user"
+                                   and not row["warning"] else "disabled")
         self.preview.config(state="normal")
         self.preview.delete("1.0", "end")
-        if row:
+        if is_card:
+            self.meta.config(text=f"{row['origin']}  ·  Local library")
+            self.preview.insert("1.0", row["body"])
+        elif row:
             flags = ("  ·  Deleted" if row["deleted"] else "") + ("  ·  Possible secret" if row["warning"] else "")
-            self.meta.config(text=f"{row['origin']}\n{row['speaker']}  ·  Captured {row['captured']}{flags}")
+            self.meta.config(text=f"{thread_label(row['origin'])[:190]}\n{row['speaker']}  ·  Captured {row['captured']}{flags}")
             self.preview.insert("1.0", row["body"])
             start = "1.0 + %d chars" % row["offset"]
             self.preview.tag_add("match", start, start + " + %d chars" % len(row["passage"]))
             self.preview.see(start)
         else:
             self.meta.config(text="No matching passages")
-            self.preview.insert("1.0", "Choose an inbox in Status to start capturing notes, or adjust the filters.")
+            self.preview.insert("1.0", "Search your projects, import AI conversations or choose a notes folder in Status.")
         self.preview.config(state="disabled")
 
 
 class App:
-    def __init__(self, root, home, *, tray=False, shell=True):
+    def __init__(self, root, home, *, tray=False, shell=True, local_ai=None):
         self.root, self.home = root, Path(home)
         self.store = Store(self.home / "engram.sqlite")
         self.library = Library(self.store)
         self.problems, self.pending, self.busy = [], 0, False
         self.scanners, self.generation = {}, 0
         self.pool = ThreadPoolExecutor(max_workers=1)
+        self.importing = False
         self.timer = None
         root.title("Engram")
         root.geometry("1120x760")
@@ -165,6 +191,9 @@ class App:
         tk.Label(header, text="LOCAL LIBRARY", font=("Segoe UI", 9, "bold"), bg=INK,
                  fg="#a8cafa").pack(side="left", padx=20)
         tk.Button(header, text="Exit", relief="flat", bg=INK, fg="white", command=self.close).pack(side="right")
+        self.import_button = ttk.Button(header, text="Import AI conversations", style="Accent.TButton",
+                                        command=self.import_chat)
+        self.import_button.pack(side="right", padx=16)
         self.footer = ttk.Label(root, padding=(22, 7), style="Muted.TLabel")
         self.footer.pack(side="bottom", fill="x")
         self.book = ttk.Notebook(root)
@@ -177,18 +206,34 @@ class App:
         self.book.add(self.review, text="Review")
         self.book.add(self.projects, text="Projects")
         self.book.add(self.status, text="Status")
-        ttk.Button(self.find.actions, text="File passage…", style="Accent.TButton",
-                   command=lambda: self.projects.manual(self.find.selected()) if self.find.selected() else None
-                   ).pack(side="right")
+        self.file_button = ttk.Button(self.find.actions, text="File passage…", style="Accent.TButton",
+                                      command=self.open_result)
+        self.file_button.pack(side="right")
+        self.thread_button = ttk.Button(self.find.actions, text="Conversation",
+                command=lambda: show_thread(self.root, self.store, self.find.selected()["id"]))
+        self.thread_button.pack(side="right", padx=6)
+        self.ask_button = ttk.Button(self.find.actions, text="Ask Llama",
+                                     command=lambda: self.jobs.ask(self.find.selected()["id"]))
+        self.ask_button.pack(side="right")
         self.hints = tk.BooleanVar(value=self.store.get("hints", False))
         ttk.Checkbutton(self.status.actions, text="Review hints", variable=self.hints,
                         command=self.toggle_hints).pack(side="left", padx=5)
         ttk.Button(self.status.actions, text="Reprocess…", command=self.reprocess).pack(side="left")
         ttk.Button(self.status.actions, text="Rebuild views", command=self.rebuild).pack(side="left", padx=5)
         ttk.Button(self.status.actions, text="Export…", command=self.export).pack(side="left")
-        ttk.Button(self.status.actions, text="Import Gemini…", command=self.import_chat).pack(side="left", padx=5)
+        ttk.Button(self.status.actions, text="Index projects…", command=self.index_projects).pack(side="left", padx=5)
         ttk.Button(self.status.actions, text="Automation…", command=self.automation).pack(side="left")
-        ttk.Button(self.find.actions, text="Purge source…", command=self.purge_selected).pack(side="right", padx=6)
+        self.purge_button = ttk.Button(self.find.actions, text="Purge source…", command=self.purge_selected)
+        self.purge_button.pack(side="right", padx=6)
+        self.jobs = LocalJobs(self, enabled=shell if local_ai is None else local_ai)
+        ai_bar = ttk.Frame(self.status)
+        ai_bar.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(9, 0))
+        self.ai_status = ttk.Label(ai_bar, text="Nomic · Waiting for local index", style="Muted.TLabel")
+        self.ai_status.pack(side="left")
+        ttk.Button(ai_bar, text="Retry indexing", command=self.jobs.reindex).pack(side="right")
+        self.llama = tk.BooleanVar(value=self.store.get("llama", True))
+        ttk.Checkbutton(ai_bar, text="Use Llama 3.1 8B for review hints", variable=self.llama,
+                        command=self.toggle_hints).pack(side="right", padx=10)
         self.cleanup = None
         if shell:
             try:
@@ -200,7 +245,7 @@ class App:
         root.bind("<Escape>", lambda e: root.withdraw() if self.cleanup else None)
         root.report_callback_exception = self.on_error
         self.refresh()
-        if not self.store.get("roots", []):
+        if not self.store.get("roots", []) and not self.library.projects:
             self.book.select(self.status)
         if tray and self.cleanup:
             root.withdraw()
@@ -228,7 +273,35 @@ class App:
 
     def toggle_hints(self):
         self.store.set("hints", self.hints.get())
+        self.store.set("llama", self.llama.get())
+        self.jobs.run_hints = True
         self.scan_now()
+
+    def open_result(self):
+        row = self.find.selected()
+        if not row:
+            return
+        if not row.get("card"):
+            self.projects.manual(row)
+            return
+        self.book.select(self.projects)
+        key = row["project_id"] or "unfiled:"
+        self.projects.projects.selection_set(key)
+        self.projects.projects.see(key)
+        self.projects._show_project()
+        if row["id"].startswith("i:"):
+            self.projects.items.selection_set(row["id"][2:])
+            self.projects.items.see(row["id"][2:])
+
+    def index_projects(self):
+        chosen = filedialog.askdirectory(title="Choose a parent folder of projects")
+        if chosen and messagebox.askokcancel("Index projects",
+                "Add one project per subfolder and snapshot each top-level README? "
+                "This does not enable folder monitoring or import source code."):
+            result = import_projects(self.library, Path(chosen))
+            self.changed()
+            self.notice(f"{result['created']} new projects  ·  {result['documents']} new README snapshots"
+                        f"  ·  {result['skipped']} skipped")
 
     def automation(self):
         window = tk.Toplevel(self.root)
@@ -273,28 +346,59 @@ class App:
                 messagebox.showinfo("Export complete", str(result))
 
     def import_chat(self):
-        from .gemini import import_gemini
-        chosen = filedialog.askopenfilename(title="Choose a local Gemini JSON export",
-                                            filetypes=[("JSON files", "*.json")])
+        if self.importing:
+            return
+        chosen = filedialog.askopenfilename(title="Import AI conversations from ChatGPT, Claude or Gemini",
+                                            filetypes=[("AI conversation exports", "*.json *.zip"),
+                                                       ("JSON", "*.json"), ("ZIP", "*.zip")])
         if not chosen:
             return
-        try:
-            result = import_gemini(self.store, Path(chosen))
-        except (OSError, ValueError, sqlite3.Error):
-            messagebox.showerror("Import failed", "Could not read this JSON export. Check the file and format.")
+        self.importing = True
+        self.import_button.config(state="disabled", text="Importing conversations…")
+        self.status.restore.state(["disabled"])
+        database = self.store.path
+
+        def capture():
+            with closing(Store(database)) as store:
+                return import_conversations(store, Path(chosen))
+
+        self.finish_import(self.pool.submit(capture))
+
+    def finish_import(self, future):
+        if not future.done():
+            self.root.after(100, self.finish_import, future)
             return
+        self.importing = False
+        self.import_button.config(state="normal", text="Import AI conversations")
+        self.store.index = None
+        self.jobs.invalidate()
         self.refresh()
         self.scan_now()
-        title = "Partial import" if result["failures"] or result["skipped"] else "Gemini import"
-        messagebox.showinfo(title, f"Added {result['added']}  ·  Already seen {result['duplicates']}\n"
+        try:
+            result = future.result()
+        except (OSError, ValueError, sqlite3.Error):
+            messagebox.showerror("Import interrupted", "Check the file format. Already captured messages are saved.")
+            return
+        if not result["added"] and not result["duplicates"]:
+            messagebox.showwarning("No messages imported",
+                "Choose a supported conversation JSON or ZIP file. Check format and size limits in the README.\n"
+                f"Skipped {result['skipped']}  ·  Failed {result['failures']}")
+            return
+        self.book.select(self.find)
+        title = "Partial import" if result["failures"] or result["skipped"] else "Conversation import"
+        messagebox.showinfo(title, f"{result['format']}  ·  {result['conversations']} identified threads\n"
+                            f"Messages added {result['added']}  ·  Already seen {result['duplicates']}\n"
                             f"Skipped {result['skipped']}  ·  Failed {result['failures']}\n"
                             f"Known dates  {result['earliest'] or 'Unknown'} to {result['latest'] or 'Unknown'}\n"
                             f"Uncertain dates  {result['uncertain']}\n\n"
-                            "This covers only recognized entries in the selected file.")
+                            "Recognized text is saved locally. Check Status for Nomic indexing progress.")
 
     def purge_selected(self):
         row = self.find.selected()
-        if not row:
+        if not row or row.get("card"):
+            return
+        if self.importing:
+            self.notice("Wait for the current import to finish before purging.")
             return
         if not messagebox.askyesno(
             "Permanently remove source",
@@ -332,6 +436,7 @@ class App:
         text.config(state="disabled")
 
     def changed(self):
+        self.jobs.invalidate()
         self.refresh()
         try:
             views.generate(self.home / "Views", self.library.projects, self.library.items,
@@ -351,6 +456,8 @@ class App:
         self.generation += 1
         self.library.rebuild()
         self.hints.set(self.store.get("hints", False))
+        self.llama.set(self.store.get("llama", True))
+        self.jobs.invalidate(reset=True)
         self.scanners = {}
         self.problems, self.pending = [], 0
         self.refresh()
@@ -361,6 +468,9 @@ class App:
             return
         if self.timer:
             self.root.after_cancel(self.timer)
+        if self.importing:
+            self.timer = self.root.after(1000, self.scan_now)
+            return
         if self.store.get("paused", False):
             self.notice("Paused  ·  Your saved passages remain searchable.")
             self.timer = self.root.after(5000, self.scan_now)
@@ -387,10 +497,12 @@ class App:
                 self.pending += scan.pending
             if self.store.db.total_changes != before:
                 self.find.refresh()
+            if added:
+                self.jobs.invalidate()
             if self.store.get("roots", []):
                 self.store.set("last_scan", now())
             if not windows.on_battery() and not windows.heavy_load():
-                if self.store.get("hints", False):
+                if self.store.get("hints", False) and not (self.llama.get() and self.jobs.enabled):
                     processed = self.library.process(limit=20)
                     if policy.run(self.library):
                         self.changed()
@@ -412,6 +524,7 @@ class App:
             self.timer = self.root.after(200 if generation != self.generation else 4500, self.scan_now)
 
     def close(self):
+        self.jobs.close()
         if self.timer:
             self.root.after_cancel(self.timer)
         if self.cleanup:

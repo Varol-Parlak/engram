@@ -25,6 +25,8 @@ _UNSAFE_INTENT = (_ATTRIBUTED, _CONDITIONAL, _DECIDED, _DONE, _NEGATIVE, _OPEN, 
 
 def classify(library, p):
     """Return the action for a live, safely additive proposal, if any."""
+    if p.get("engine", "rules-v1") != "rules-v1":
+        return None
     quote = p["quote"]
     normalized = _normalize(quote)
     label = _LABEL.match(normalized)

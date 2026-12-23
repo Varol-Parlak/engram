@@ -100,6 +100,49 @@ class Library:
                         or p["project_id"] in i.get("origins", []))]
         return matches[0] if len(matches) == 1 else None
 
+    def _queue(self, rid, suggestions, actor):
+        added = {}
+        for raw in suggestions:
+            self._validate(raw)
+            proof = self._evidence(rid, raw["quote"])
+            token = digest(raw["quote"].strip())
+            key = digest(rid + token)
+            if token in self.rejected or key in self.proposals or key in added:
+                continue
+            target = self._target(raw)
+            if any(proof in item["evidence"] for item in self.items.values()):
+                continue
+            added[key] = dict(raw, **proof, id=key, target_id=target["id"] if target else None, engine=actor)
+        self._record("Propose", actor=actor, proposals=added, processed={rid: True})
+        return len(added)
+
+    def prompt(self, rid=None):
+        """Select one new user revision. Keep code blocks, quotes and unchanged passages out."""
+        rows = self.store.db.execute("SELECT rowid,* FROM revisions WHERE speaker='user' "
+                                     "AND warning=0 AND (? IS NULL OR id=?) ORDER BY rowid", (rid, rid))
+        for row in rows:
+            if rid is None and row["id"] in self.processed:
+                continue
+            previous = self.store.db.execute(
+                "SELECT body FROM revisions WHERE source_id=? AND rowid<? ORDER BY rowid DESC LIMIT 1",
+                (row["source_id"], row["rowid"])).fetchone()
+            old = Counter(_passages(previous[0])) if previous and rid is None else Counter()
+            lines = []
+            for line in _passages(row["body"]):
+                if old[line]:
+                    old[line] -= 1
+                else:
+                    lines.append(line)
+            return row["id"], "\n".join(lines)
+        return None
+
+    def queue_local(self, rid, suggestions):
+        from .local_model import CHAT_MODEL
+        if not self.store.db.execute(
+                "SELECT 1 FROM revisions WHERE id=? AND speaker='user' AND warning=0", (rid,)).fetchone():
+            raise ValueError("A saved user passage is required.")
+        return self._queue(rid, suggestions, CHAT_MODEL)
+
     def process(self, *, repeat=False, limit=None):
         """Process revisions in capture order but apply updates in written order."""
         if not repeat and self.store.db.execute("SELECT COUNT(*) FROM revisions").fetchone()[0] == len(self.processed):
@@ -114,7 +157,7 @@ class Library:
                 continue
             if limit is not None and total >= limit:
                 break
-            added = {}
+            suggestions = []
             if r["speaker"] == "user":
                 projects = list(self.projects.values())
                 old = Counter(_passages(prior)) if prior and not repeat else Counter()
@@ -124,18 +167,8 @@ class Library:
                         old[passage] -= 1
                     else:
                         changed.append(passage)
-                for raw in propose("\n".join(changed), projects):
-                    self._validate(raw)
-                    proof = self._evidence(rid, raw["quote"])
-                    token = digest(raw["quote"].strip())
-                    key = digest(rid + token)
-                    if token in self.rejected or key in self.proposals or key in added:
-                        continue
-                    target = self._target(raw)
-                    if target and proof in target["evidence"]:
-                        continue
-                    added[key] = dict(raw, **proof, id=key, target_id=target["id"] if target else None)
-            self._record("Propose", actor="rules-v1", proposals=added, processed={rid: True})
+                suggestions = propose("\n".join(changed), projects)
+            self._queue(rid, suggestions, "rules-v1")
             total += 1
         return total
 

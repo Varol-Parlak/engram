@@ -1,0 +1,112 @@
+"""Read-only transcripts for locally imported conversation turns."""
+
+import re
+import tkinter as tk
+from tkinter import ttk
+from urllib.parse import unquote
+
+
+_PROVIDERS = {"chatgpt": "ChatGPT", "claude": "Claude", "messages": "Imported messages"}
+_ORIGIN = re.compile(
+    r"(?P<provider>chatgpt|claude|messages)://conversation/(?P<thread>[^/?#]+)"
+    r"(?:/(?P<title>[^/?#]+))?#turn-(?P<turn>[1-9][0-9]{0,18})"
+)
+
+
+def _title(origin):
+    return " ".join(unquote(origin["title"] or "").split()) or "Untitled conversation"
+
+
+def thread_label(origin: str) -> str:
+    """Return readable provenance for a threaded turn."""
+    parsed = _ORIGIN.fullmatch(origin)
+    if parsed is None:
+        return origin
+    return f"{_PROVIDERS[parsed['provider']]} / {_title(parsed)} / Turn {parsed['turn']}"
+
+
+def get_thread(store, revision_id: str) -> list[dict]:
+    """Return the selected revision and the latest revision of each sibling turn."""
+    selected = store.db.execute("SELECT origin, source_id FROM revisions WHERE id=?",
+                                (revision_id,)).fetchone()
+    parsed = _ORIGIN.fullmatch(selected["origin"]) if selected else None
+    if parsed is None:
+        return []
+
+    # Titles can change on reimport. Match the provider and encoded thread ID.
+    prefix = f"{parsed['provider']}://conversation/{parsed['thread']}"
+    rows = store.db.execute("""
+        SELECT r.* FROM revisions r
+        WHERE substr(r.origin, 1, ?) = ? AND substr(r.origin, ?, 1) IN ('/', '#')
+          AND (r.id = ? OR (r.source_id <> ?
+               AND r.rowid = (SELECT MAX(rowid) FROM revisions WHERE source_id = r.source_id)))
+        ORDER BY r.rowid
+        """, (len(prefix), prefix, len(prefix) + 1, revision_id, selected["source_id"]))
+    turns = []
+    for row in rows:
+        origin = _ORIGIN.fullmatch(row["origin"])
+        if origin is not None:
+            turns.append((int(origin["turn"]), dict(row)))
+    turns.sort(key=lambda entry: entry[0])
+    return [row for _, row in turns]
+
+
+def show_thread(parent, store, revision_id: str):
+    """Open a scrollable transcript with the selected message highlighted."""
+    turns = get_thread(store, revision_id)
+    if not turns:
+        return None
+    selected = next(row for row in turns if row["id"] == revision_id)
+    origin = _ORIGIN.fullmatch(selected["origin"])
+
+    window = tk.Toplevel(parent)
+    window.title("Conversation")
+    window.transient(parent.winfo_toplevel())
+    window.geometry("760x580")
+    window.minsize(540, 360)
+    window.bind("<Escape>", lambda event: window.destroy())
+
+    panel = ttk.Frame(window, padding=(20, 16, 20, 16))
+    panel.pack(fill="both", expand=True)
+    title = _title(origin)
+    ttk.Label(panel, text=title if len(title) <= 160 else title[:159] + "…",
+              wraplength=490, font=("Segoe UI Semibold", 17)).pack(anchor="w")
+    ttk.Label(panel, text=f"{_PROVIDERS[origin['provider']]}  ·  {len(turns)} imported "
+                          f"{'turn' if len(turns) == 1 else 'turns'}",
+              style="Muted.TLabel").pack(anchor="w", pady=(3, 12))
+
+    body = ttk.Frame(panel)
+    body.pack(fill="both", expand=True)
+    transcript = tk.Text(body, wrap="word", relief="flat", borderwidth=0, padx=15, pady=12,
+                         background="white", foreground="#192a40", font=("Segoe UI", 11),
+                         highlightthickness=1, highlightbackground="#d6e1ed",
+                         highlightcolor="#235dba")
+    scroll = ttk.Scrollbar(body, orient="vertical", command=transcript.yview)
+    scroll.pack(side="right", fill="y")
+    transcript.configure(yscrollcommand=scroll.set)
+    transcript.pack(side="left", fill="both", expand=True)
+    transcript.tag_configure("heading", foreground="#235dba", font=("Segoe UI Semibold", 10),
+                             spacing1=7, spacing3=5, lmargin1=8, lmargin2=8, rmargin=8)
+    transcript.tag_configure("message", spacing3=8, lmargin1=8, lmargin2=8, rmargin=8)
+    transcript.tag_configure("selected", background="#e5efff")
+
+    for index, row in enumerate(turns):
+        if index:
+            transcript.insert("end", "\n")
+        heading_start = transcript.index("end-1c")
+        number = _ORIGIN.fullmatch(row["origin"])["turn"]
+        stamp = row["written"][:10] + (" (estimated)" if row["uncertain"] else "")
+        heading = f"{row['speaker'].capitalize()}  ·  Turn {number}  ·  {stamp}"
+        if row["id"] == revision_id:
+            heading += "  ·  Selected message"
+        transcript.insert("end", heading + "\n", ("heading",))
+        transcript.insert("end", row["body"] + "\n", ("message",))
+        if row["id"] == revision_id:
+            transcript.tag_add("selected", heading_start, "end-1c")
+
+    transcript.tag_raise("sel")
+    transcript.configure(state="disabled")
+    ttk.Button(panel, text="Close", command=window.destroy).pack(anchor="e", pady=(12, 0))
+    transcript.yview("selected.first")
+    transcript.focus_set()
+    return window

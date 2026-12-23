@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 from .store import Store, restore, validate
 from .library import Library
+from .intelligence import discard
 
 
 def daily_backup(store: Store, folder: Path) -> Path:
@@ -71,6 +72,7 @@ def restore_checked(store: Store, backup: Path) -> None:
                 recovered.set(key, value)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         store.backup(path.with_name(f"{path.stem}.pre-restore-{stamp}.db"))
+        discard(store)
         store.close()
         try:
             os.replace(staged, path)

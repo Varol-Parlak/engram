@@ -159,7 +159,7 @@ class Status(ttk.Frame):
         )))
         self.pause.configure(text="Resume capture" if paused else "Pause capture")
         self.rescan.state(["disabled" if paused or not roots or self.app.busy else "!disabled"])
-        self.restore.state(["disabled" if self.app.busy else "!disabled"])
+        self.restore.state(["disabled" if self.app.busy or self.app.importing else "!disabled"])
         self.startup.set(store.get("startup", False))
 
         problems = tuple(self.app.problems)
@@ -308,7 +308,7 @@ class Status(ttk.Frame):
             parent=self, icon="warning",
         ):
             return
-        if self.app.busy:
+        if self.app.busy or self.app.importing:
             self.app.notice("A scan is running. Restore when the scan finishes.")
             return
         store = self.app.store
