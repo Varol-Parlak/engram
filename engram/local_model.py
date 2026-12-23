@@ -5,6 +5,7 @@ import json
 import math
 import re
 
+from . import model_settings
 from .interpret import (
     _ATTRIBUTED, _CONDITIONAL, _NEGATIVE, _QUESTION_IDEA, _QUOTED, _TENTATIVE,
     _normalize, _passages,
@@ -12,12 +13,11 @@ from .interpret import (
 
 
 EMBED_MODEL = "nomic-embed-text:latest"
-CHAT_MODEL = "llama3.1:8b"
+CHAT_MODEL = model_settings.DEFAULT.model
 _HOST = "127.0.0.1"
 _PORT = 11434
 _MAX_REQUEST = 512 * 1024
 _MAX_RESPONSE = 8 * 1024 * 1024
-_MAX_PASSAGES = 80
 _MAX_PROPOSALS = 12
 _STATES = {
     "task": ("open", "done", "postponed"),
@@ -66,17 +66,10 @@ class ModelUnavailable(ModelError):
     """The local model or its server is unavailable."""
 
 
-def _post(endpoint: str, payload: dict, *, timeout: int) -> dict:
-    try:
-        body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
-    except (TypeError, ValueError):
-        raise ModelError("Invalid local model input.") from None
-    if len(body) > _MAX_REQUEST:
-        raise ModelError("Local model input exceeds the size limit.")
-
+def _request(method, endpoint, body, timeout):
     connection = http.client.HTTPConnection(_HOST, _PORT, timeout=timeout)
     try:
-        connection.request("POST", endpoint, body, {"Content-Type": "application/json"})
+        connection.request(method, endpoint, body, {"Content-Type": "application/json"})
         response = connection.getresponse()
         if response.status in (404, 408, 429, 502, 503, 504):
             raise ModelUnavailable("Ollama or its requested model is unavailable.")
@@ -91,6 +84,29 @@ def _post(endpoint: str, payload: dict, *, timeout: int) -> dict:
     if len(raw) > _MAX_RESPONSE:
         raise ModelError("Local model response exceeds the size limit.")
     return _json_object(raw)
+
+
+def _get(endpoint):
+    return _request("GET", endpoint, None, 5)
+
+
+def _post(endpoint: str, payload: dict, *, timeout: int) -> dict:
+    if endpoint == "/api/chat":
+        # Preferences can outlive a local tag. Never send evidence to a remote alias.
+        info = _post("/api/show", {"model": payload["model"]}, timeout=10)
+        capabilities = info.get("capabilities") or []
+        if (info.get("remote_model") or info.get("remote_host")
+                or "completion" not in capabilities):
+            raise ModelUnavailable("Choose an installed local chat model.")
+        if payload.get("think") and "thinking" not in capabilities:
+            payload = dict(payload, think=False)
+    try:
+        body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError):
+        raise ModelError("Invalid local model input.") from None
+    if len(body) > _MAX_REQUEST:
+        raise ModelError("Local model input exceeds the size limit.")
+    return _request("POST", endpoint, body, timeout)
 
 
 def _json_object(raw: str | bytes) -> dict:
@@ -181,26 +197,53 @@ def _format() -> dict:
     }
 
 
-def suggest(text: str, projects: list[dict]) -> list[dict]:
+def suggest(text: str, projects: list[dict], settings=model_settings.DEFAULT) -> list[dict]:
     """Extract validated proposals for review from user-authored evidence."""
     if not isinstance(text, str):
         raise ModelError("Local suggestions require text input.")
     passages = _visible_passages(text)
     if not passages:
         return []
-    catalog = [{key: project[key] for key in ("id", "name", "aliases")} for project in projects]
+    # Only send explicitly named projects. Check aliases against the full catalog
+    # even when many projects share the name of a single destination.
+    aliases = _project_aliases(projects)
+    body = "\n".join(passages.values())
+    named = {pid for alias, ids in aliases.items()
+             if re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", body) for pid in ids}
+    catalog = [{key: project[key] for key in ("id", "name", "aliases")}
+               for project in projects if project["id"] in named]
+    predict = min(1600, settings.num_ctx // 3)
+    budget = model_settings.input_budget(settings, _SYSTEM, predict)
+    overhead = model_settings.estimate_tokens(json.dumps({"passages": [], "projects": catalog},
+                                                       ensure_ascii=False))
+    # Split only between complete passages so quote validation remains exact.
+    groups, group, used = [], {}, overhead
+    for passage, visible in passages.items():
+        cost = model_settings.estimate_tokens(json.dumps(passage, ensure_ascii=False)) + 2
+        if overhead + cost > budget:
+            raise ModelError("A passage and its project names exceed the selected context.")
+        if used + cost > budget:
+            groups.append(group)
+            group, used = {}, overhead
+        group[passage] = visible
+        used += cost
+    groups.append(group)
+    return [item for group in groups
+            for item in _suggest_group(group, catalog, aliases, settings, predict)]
+
+
+def _suggest_group(passages, catalog, aliases, settings, predict):
     content = json.dumps({"passages": list(passages), "projects": catalog}, ensure_ascii=False)
-    if len(passages) > _MAX_PASSAGES or len(content.encode("utf-8", errors="replace")) > 12_000:
-        raise ModelError("Source and project names exceed the local suggestion size limit.")
     response = _post("/api/chat", {
-        "model": CHAT_MODEL,
+        "model": settings.model,
+        "think": False,
         "messages": [
             {"role": "system", "content": _SYSTEM},
             {"role": "user", "content": content},
         ],
         "stream": False,
         "format": _format(),
-        "options": {"temperature": 0, "num_ctx": 8192, "num_predict": 1600},
+        "options": settings.options(predict),
     }, timeout=120)
     message = response.get("message")
     if (response.get("done") is not True or response.get("done_reason") == "length"
@@ -210,7 +253,6 @@ def suggest(text: str, projects: list[dict]) -> list[dict]:
     if not isinstance(candidates, list) or len(candidates) > _MAX_PROPOSALS:
         raise ModelError("Local model returned an invalid proposal list.")
 
-    aliases = _project_aliases(catalog)
     allowed_ids = {project["id"] for project in catalog}
     accepted = {}
     for candidate in candidates:
