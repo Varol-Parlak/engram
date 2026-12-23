@@ -2,6 +2,7 @@
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from .memory import can_combine as _can_combine
 from .organize_ui import _enable, _select, _selected, _show, _table
 
 
@@ -20,14 +21,6 @@ def _ordered_passages(finding):
     if left.get("written") and right.get("written") and left["written"] > right["written"]:
         return right, left
     return left, right
-
-
-def _can_combine(finding):
-    if not finding or finding["kind"] != "repeat":
-        return False
-    left, right = finding["left"], finding["right"]
-    return any(left.get(key) and right.get(key) and left[key] != right[key]
-               for key in ("item_id", "revision_id"))
 
 
 class _Passage(ttk.LabelFrame):
@@ -214,7 +207,9 @@ class Memory(ttk.Frame):
         finding = self._finding()
         if finding:
             earlier, later = _ordered_passages(finding)
-            self.reason.configure(text=finding["reason"])
+            note = " Shared evidence belongs to multiple items. Review it in Projects." if (
+                earlier.get("ambiguous") or later.get("ambiguous")) else ""
+            self.reason.configure(text=finding["reason"] + note)
         else:
             earlier = later = None
             self.reason.configure(text="")
@@ -238,7 +233,9 @@ class Memory(ttk.Frame):
         if left.get("item_id") and right.get("item_id") and left["item_id"] != right["item_id"]:
             prompt = "Merge these two library items, keeping the earlier item's fields and both sets of evidence?"
         elif left.get("item_id") or right.get("item_id"):
-            prompt = "Add both passages as evidence to the existing item and keep its fields?"
+            key = left.get("item_id") or right["item_id"]
+            title = self.app.library.items[key]["title"]
+            prompt = f"Add the new passage as evidence to “{title}” and keep its fields?"
         else:
             prompt = "Create an unfiled suggestion with both quoted passages as evidence?"
         confirmed = messagebox.askyesno("Combine repeat", prompt, parent=self)

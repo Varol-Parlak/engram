@@ -52,3 +52,25 @@ class MemoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             memory.combine(self.lib, dict(pair, kind="conflict"))
         self.assertFalse(self.lib.items)
+
+    def test_corrected_item_can_gain_a_fresh_source_without_replacing_fields(self):
+        title = "Idea: add offline map bookmarks"
+        key = self.lib.manual(title, "idea", "open", None)
+        self.store.capture("new", title)
+        finding = next(f for f in memory.analyze(self.path) if f["kind"] == "repeat")
+        self.assertTrue(memory.can_combine(finding))
+        self.assertEqual(memory.combine(self.lib, finding), key)
+        self.assertEqual(self.lib.items[key]["state"], "open")
+        self.assertEqual(len(self.lib.items[key]["evidence"]), 1)
+        self.lib.undo(self.lib.history()[0]["seq"])
+        self.assertFalse(self.lib.items[key]["evidence"])
+
+    def test_shared_evidence_does_not_pick_an_arbitrary_owner(self):
+        pair = self.repeated()
+        row = pair["left"]
+        for name in ("One", "Two"):
+            self.lib.manual(name, "idea", "open", None, revision_id=row["revision_id"], quote=row["text"])
+        finding = next(f for f in memory.analyze(self.path) if f["kind"] == "repeat")
+        self.assertFalse(memory.can_combine(finding))
+        with self.assertRaises(ValueError):
+            memory.combine(self.lib, finding)

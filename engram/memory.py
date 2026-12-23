@@ -44,13 +44,15 @@ def facts(library):
             start = offset + len(text)
             if not 6 <= len(text) <= 1200 or digest(text.strip()) in library.rejected:
                 continue
-            item = next((i for quote, i in connections.get(rid, ()) if text in quote), None)
+            owners = {i["id"]: i for quote, i in connections.get(rid, ()) if text in quote}
+            item = next(iter(owners.values())) if len(owners) == 1 else None
             hint = next(iter(propose(text, [])), {})
             normalized = fold(text)
             matches = {pid for pid, name in names if name.search(normalized)}
             pid = item["project_id"] if item else (next(iter(matches)) if len(matches) == 1 else None)
             result.append(dict(key=f"r:{rid}:{offset}", vector_key="r:" + rid, offset=offset, revision_id=rid,
                                label=thread_label(row["origin"]), text=text, item_id=item["id"] if item else None,
+                               ambiguous=len(owners) > 1,
                                kind=hint.get("kind", "note"), state=hint.get("state", "mentioned"),
                                written=row["written"], project_id=pid))
     result.sort(key=lambda row: row["written"])
@@ -87,17 +89,28 @@ def hide(library, finding):
     library.store.set("hidden_comparisons", sorted(previous | {finding["id"]}))
 
 
+def can_combine(finding):
+    if not finding or finding["kind"] != "repeat":
+        return False
+    a, b = finding["left"], finding["right"]
+    if a.get("ambiguous") or b.get("ambiguous"):
+        return False
+    if a.get("item_id") and b.get("item_id"):
+        return a["item_id"] != b["item_id"]
+    if a.get("item_id") or b.get("item_id"):
+        return bool((b if a.get("item_id") else a).get("revision_id"))
+    return bool(a.get("revision_id") and b.get("revision_id") and a["revision_id"] != b["revision_id"])
+
+
 def combine(library, finding):
     """Explicit confirmation is handled by the view. Preserve the earlier item's corrections."""
     a, b = finding["left"], finding["right"]
-    if finding["kind"] != "repeat":
-        raise ValueError("Only repeated ideas can be combined.")
+    if not can_combine(finding):
+        raise ValueError("Select a repeat with two unambiguous sources.")
     if any(r["item_id"] and r["item_id"] not in library.items for r in (a, b)):
         raise ValueError("These items changed. Refresh connections.")
     if a["item_id"] and b["item_id"] and a["item_id"] != b["item_id"]:
         return library.merge(a["item_id"], b["item_id"])
-    if not a["revision_id"] or not b["revision_id"] or a["revision_id"] == b["revision_id"]:
-        raise ValueError("Select two different sources.")
     existing = library.items.get(a["item_id"] or b["item_id"])
     if existing:
         item = dict(existing, evidence=list(existing["evidence"]))
@@ -107,6 +120,8 @@ def combine(library, finding):
                     project_id=None, origins=[], corrected=True, locked=["title", "kind", "state", "project_id"],
                     keys=[fold(title)])
     for row in (a, b):
+        if not row["revision_id"] or row["item_id"]:
+            continue
         proof = library._evidence(row["revision_id"], row["text"])
         if proof not in item["evidence"]:
             item["evidence"].append(proof)
