@@ -4,6 +4,7 @@ import json
 import re
 
 from . import local_model
+from .search import fold
 
 
 _MAX_SOURCES = 8
@@ -38,9 +39,18 @@ them. If the sources disagree, attribute each version.
 For "What did I decide?" or "Neye karar verdim?", omit suggestions and return
 only decisions actually made by the user. If the only related record says
 "We could add a calendar", it does not answer either question. Omit anything
-unsupported. If the evidence cannot answer the question, return {"claims": []}.
-Soru Türkçeyse text alanını Türkçe yaz. İngilizce sorular için text alanını
-İngilizce yaz. quote alanındaki alıntıyı her zaman olduğu gibi kopyala."""
+unsupported. If the evidence cannot answer the question, return {"claims": []}."""
+
+
+def _language_hint(question):
+    """End with one language instruction when the question has a clear cue."""
+    words = fold(question)
+    if re.search(r"\b(what|why|how|when|where|which|who|did|was|were|show|tell|summarize|the)\b", words):
+        return "Write every claim's text in English. Keep quotes in the original language."
+    if (re.search(r"\b(ne|neler|neyi|hangi|neden|nasıl|nasil|nerede|kim|kac|peki|son|karar|mi|mu)\b", words)
+            or re.search("[çğıöşüÇĞİÖŞÜ]", question)):
+        return "Her iddianın text alanını Türkçe yaz. quote alanındaki alıntıyı olduğu gibi kopyala."
+    return "Match the language of the current question and copy each quote exactly."
 
 
 def _format(visible: dict[int, dict]) -> dict:
@@ -107,7 +117,7 @@ def answer(question: str, sources: list[dict], history: list[tuple[str, str]]) -
     response = local_model._post("/api/chat", {
         "model": local_model.CHAT_MODEL,
         "messages": [
-            {"role": "system", "content": _SYSTEM},
+            {"role": "system", "content": _SYSTEM + "\n" + _language_hint(question)},
             {"role": "user", "content": _content(data)},
         ],
         "stream": False,

@@ -4,7 +4,7 @@ A local Windows notebook for finding and organizing Turkish and English notes, A
 
 ## Import AI conversations
 
-Use **Import AI conversations** at the top of the window. Select a local JSON file or supported ZIP. Engram reports how many messages it added, recognized as duplicates, skipped or failed to read. It records dates, thread identity when supplied, and speaker roles. Select a result and choose **Conversation** to view the surrounding turns. Branches appear in parent-first order. Use the Source filter to narrow results by provider or conversation title.
+Use **Import AI conversations** at the top of the window or press Ctrl+I. Select a local JSON file or supported ZIP. Engram reports how many messages it added, recognized as duplicates, skipped or failed to read. It records dates, thread identity when supplied, and speaker roles. **Conversations** searches transcripts and filters by provider. Select a turn to open the saved source. Branches appear in parent-first order. Gemini activity entries without thread information appear individually.
 
 Supported inputs include ChatGPT mapping exports, Claude chat messages, English and Turkish Gemini activity prompts and messages with explicit roles. Import reads text only. It excludes hidden, system, tool and summary records in recognized formats. Activity exports may include only prompts. Missing IDs make it harder to distinguish edited, repeated and reordered messages. Review the coverage report before assuming an export is complete.
 
@@ -12,18 +12,29 @@ ZIP import reads recognized conversation or activity JSON entries directly. Limi
 
 ## Local AI
 
-Engram uses Ollama on `127.0.0.1:11434`. It never downloads models or sends prompts to a cloud provider. Start Ollama with `nomic-embed-text:latest` installed for semantic retrieval and `llama3.1:8b` for review. Word search and manual filing work with Ollama stopped.
+Engram uses Ollama on `127.0.0.1:11434`. It never downloads models or sends prompts to a cloud provider. Start Ollama with `nomic-embed-text:latest` installed for semantic retrieval and `llama3.1:8b` for answers and review. Word search and manual filing work with Ollama stopped.
 
 * **Search** combines words, common Turkish endings, bilingual concepts and Nomic vectors. A quoted phrase searches the literal sequence, ignoring case and accents. The word results appear first while the vector lookup runs.
-* **Status → Index projects** creates cards from immediate subfolders and snapshots their top-level README files. Existing descriptions are preserved. No recursive project watcher is added.
+* **Ask Engram** (Ctrl+K) answers questions in English or Turkish using your library. Choose a project and dates to narrow the evidence. Try “What changed in the last month?” or “Son bir ayda neler değişti?” Select a citation to inspect the stored passage. Engram checks that each quote appears in its source. The model can still misinterpret evidence. Follow-ups use recent conversation context. Clear the session to start over. Ask sessions are held in memory and excluded from the searchable library.
+* **Connections → Find connections** compares user passages and reviewed items using bilingual rules and available vectors. Check both sources before acting on a possible repeat, conflict, priority change or connection between projects. Dismiss a finding or confirm a repeat to combine evidence. **Review → Activity** lets you undo the combination. Matching is approximate and can miss or misclassify relationships.
 * **Ask Llama** sends the selected user message to local inference. To review new user messages in the background, enable **Review hints** and **Use Llama 3.1 8B for review hints**. Assistant messages, project READMEs and messages flagged as sensitive stay out of Llama review. A generated suggestion needs a matching quote and human approval. The model can miss information.
-* **Status** shows indexing progress. Resume capture after a restore. Automatic indexing waits for AC power and lower load. Use **Retry indexing** after fixing a model problem.
+* The bottom bar shows indexing progress. Resume capture after a restore. Automatic indexing waits for AC power and lower load. Use **Status → Retry indexing** after fixing a model problem.
 
 The authoritative `engram.sqlite` contains the original text and events. A separate `vectors.sqlite3` maps overlapping chunks of imported user and assistant text, reference documents, cards and reviewed items to normalized float32 vectors. Standard chunks are up to 1,400 characters with 200 characters of overlap. Search compares cosine similarity locally. Backups omit the disposable vector database. A purge or restore clears the index for rebuilding. Protect both files as private data.
+
+## Project tracking
+
+**Dashboard → Project folders** tracks one approved parent. Engram checks its direct subfolders on launch and about every five minutes while running on AC under low load. **Check now** requests an immediate scan. **Status → Pause capture** suspends monitoring. Relative exclusions apply here too. For example, `private/**` skips a project and `**/.git/**` skips history. Keep note folders and tracked project folders separate.
+
+Each project can supply one UTF-8 README of up to 2 MB and up to 100 recent commits reachable from the current local Git HEAD per scan. Commit records contain hashes, dates and subjects. Git must be on PATH. Linked worktrees, external object stores and unavailable history are skipped. No remote fetch, code indexing or project commands are involved. New snapshots preserve history and edits to project cards. Stopping tracking retains existing data. **Status → Index projects** offers a one-time import of cards and READMEs.
+
+**Dashboard** lists active projects, open tasks and unfinished ideas. **Projects → Timeline** shows a factual overview, dated activity and linked evidence. Forgotten work includes open tasks and unfinished ideas inactive for at least 30 days. These are prompts for review. Engram does not change their state automatically.
 
 ## Use the desktop app
 
 Open `dist\EngramSetup.exe` from a local build or run `python -m engram` from this directory. Setup asks before installing a per-user copy and Start menu shortcut. Use `EngramSetup.exe --portable` to skip installation. Both modes use the same local library. Builds are unsigned.
+
+Press F1 for shortcuts, Ctrl+1 through Ctrl+8 for the tabs in order, or Ctrl+Tab to cycle through them. Ctrl+Shift+D switches between light and dark mode. Engram remembers this preference.
 
 In **Status**, choose a folder containing UTF-8 text or Markdown. No folders are selected initially. The first folder is the phone inbox. Set exclusion patterns such as `private/**` before adding a folder. Sync is external. Keep files available offline and use a provider you trust.
 
@@ -61,7 +72,7 @@ python -m engram.benchmark --split tune
 python -m engram.benchmark
 ```
 
-For live local models, run `python -m engram.calibration` and `python -m tests.live_ai_smoke`. Both use synthetic inputs. The [field trial](docs/trial.md) describes how to measure capture, search and review with private data. Keep real notes, exports, application data and backups outside this repository.
+For live local models, run `python -m engram.calibration`, `python -m tests.live_ai_smoke` and `python -m tests.ask_smoke --live`. These use synthetic inputs. The [field trial](docs/trial.md) describes how to measure capture, search and review with private data. Keep real notes, exports, application data and backups outside this repository.
 
 ## Build on Windows
 
