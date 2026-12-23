@@ -6,6 +6,31 @@ Proceed with a capture and search trial. Keep manual organization as the default
 
 On the initial invented evaluation half, keywords found 10/20 targets in the top three. Bilingual concept matching reached 11/20. Rules matched 8/27 expected items, with 2 of 16 assignments matching both kind and project and zero observed tentative promotions. Median proposal processing was 0.262 ms and peak traced allocations were 164 KiB under Python 3.12. These are synthetic development results. Subsequent changes measured on the same fixtures need an independent evaluation before release.
 
+## Development build results
+
+The later search vocabulary was expanded using missed queries. Its 20/20 measures coverage of this known fixture. Use fresh labeled notes to measure generalization. The final benchmark reports project matches separately from the stricter joint kind and project metric.
+
+| Check | Synthetic result |
+| --- | --- |
+| Top three, lexical search | 10/20 |
+| Top three, bilingual concept search | 20/20 |
+| Matched item kind and evidence | 12/27 |
+| Routed to the labeled project | 12/17 |
+| Matched kind and project together | 4/17 |
+| Tentative items promoted | 0 observed |
+| Median interpretation time | 0.269 ms |
+| Peak Python allocations during evaluation | 89 KiB |
+
+The item and routing gates are unmet. Human review speed, the Android trial and a clean Windows installation are unmeasured. Hints are disabled by default. The optional automation switches start off and require separate, qualifying review histories in the actual library. Tests populate temporary databases only.
+
+| Milestone | Verified engineering work | Open field check |
+| --- | --- | --- |
+| 0 · Prove it | Synthetic trial, reduced scope | Private labels, current tool comparison and phone delivery |
+| 1 · Find | Stable reads, revisions, two-language search, desktop restart and snapshots | One week with no lost captures and independent searches |
+| 2 · Organize | Nimbos scenario, correction replay, independent undo, Markdown protections and restore | Review timing and real proposal quality |
+| 3 · Release | Per-user installer, executable smoke run, migration, purge and export | Clean offline PC and real sync provider behavior |
+| 4 · Expand | Two sources for one item, repeatable Gemini JSON import and gated additions | Compatibility with an actual export and real qualifying reviews |
+
 ## Before testing
 
 Keep the private dataset outside this checkout and out of synced application storage. Use the shape of [trial.json](../tests/fixtures/trial.json) with new IDs, notes and labels. Split at least 50 notes evenly, keeping versions of the same note on one side. Label each expected kind and project, tentative language and one short verbatim anchor per passage. Include negatives. Write 20 known-item queries against the evaluation half before tuning. Decide the thresholds before inspecting results.
