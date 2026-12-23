@@ -67,7 +67,7 @@ def restore_checked(store: Store, backup: Path) -> None:
                         library._evidence(proof["revision_id"], proof["quote"])
             except (KeyError, TypeError, ValueError, AttributeError) as exc:
                 raise ValueError("The backup contains invalid settings, changes or evidence.") from exc
-            for key, value in {"roots": [], "paused": True, "startup": False,
+            for key, value in {"roots": [], "project_root": "", "paused": True, "startup": False,
                                "views": None, "hints": False}.items():
                 recovered.set(key, value)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")

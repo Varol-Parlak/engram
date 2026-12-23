@@ -8,7 +8,7 @@ import sys
 
 from .library import Library
 from .search import fold
-from .store import Store
+from .store import Store, sensitive
 from .views import generate
 
 
@@ -19,7 +19,7 @@ def local_projects(parent):
         yield dict(name=path.name, folder=path.name)
 
 
-def readme(parent, name):
+def readme(parent, name, *, excluded=None):
     base = Path(parent).resolve(strict=True)
     directory = base / name
     if (not directory.is_relative_to(base) or directory.resolve() != directory
@@ -27,6 +27,8 @@ def readme(parent, name):
         raise ValueError("Invalid project directory")
     for filename in ("README.md", "README.txt", "README"):
         path = directory / filename
+        if excluded and excluded(path):
+            continue
         if not path.is_file():
             continue
         info = path.lstat()
@@ -34,9 +36,26 @@ def readme(parent, name):
                 stat.FILE_ATTRIBUTE_OFFLINE | getattr(stat, "FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS", 0x400000))
                 or info.st_size > 2_000_000 or path.resolve().parent != directory):
             raise ValueError("Unavailable or oversized README")
-        return (path, path.read_bytes().decode("utf-8-sig"),
+        body = path.read_bytes().decode("utf-8-sig")
+        after = path.lstat()
+        if (info.st_ino, info.st_size, info.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
+            raise ValueError("README changed during scan")
+        return (path, body,
                 datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat())
     return None
+
+
+def matches_for(library, name, aliases=()):
+    names = {fold(n) for n in [name, *aliases]}
+    return [p for p in library.projects.values() if any(
+        fold(n) in names for n in [p["name"], *p["aliases"]])]
+
+
+def description(doc):
+    if not doc or sensitive(doc[1]):
+        return ""
+    return next((line.strip()[:320] for line in doc[1].splitlines()
+                 if len(line.strip()) >= 25 and not line.startswith(("#", "!", "<", "["))), "")
 
 
 def import_projects(library, parent, entries=None):
@@ -45,9 +64,7 @@ def import_projects(library, parent, entries=None):
     for entry in local_projects(parent) if entries is None else entries:
         name = entry["name"].strip()
         aliases = entry.get("aliases", [])
-        names = {fold(n) for n in [name, *aliases]}
-        matches = [p for p in library.projects.values() if any(
-            fold(n) in names for n in [p["name"], *p["aliases"]])]
+        matches = matches_for(library, name, aliases)
         if len(matches) > 1 or not name:
             result["skipped"] += 1
             continue
@@ -61,16 +78,13 @@ def import_projects(library, parent, entries=None):
             pid = matches[0]["id"]
             result["existing"] += 1
         else:
-            summary = entry.get("description") or ""
-            if not summary and doc:
-                summary = next((line.strip()[:320] for line in doc[1].splitlines()
-                                if len(line.strip()) >= 25 and not line.startswith(("#", "!", "<", "["))), "")
+            summary = entry.get("description") or description(doc)
             pid = library.project(name, summary, aliases)
             result["created"] += 1
         if doc and doc[1].strip():
             path, body, written = doc
             rid = library.store.capture(str(path), body, root="project:" + pid, speaker="reference",
-                                        written=written, origin=str(path), deduplicate_history=True)
+                                        written=written, origin=str(path))
             result["documents"] += int(bool(rid))
     return result
 

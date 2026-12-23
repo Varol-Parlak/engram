@@ -63,7 +63,7 @@ class RecoveryTests(unittest.TestCase):
 
     def test_restore_preserves_current_data_and_requires_reapproval(self):
         self.store.capture("a.md", "Backed up revision")
-        permissions = {"roots": ["approved"], "paused": False, "startup": True,
+        permissions = {"roots": ["approved"], "project_root": "approved", "paused": False, "startup": True,
                        "views": ["custom"], "hints": True}
         for key, value in permissions.items():
             self.store.set(key, value)
@@ -74,7 +74,7 @@ class RecoveryTests(unittest.TestCase):
 
         self.assertEqual(self.store.find("current"), [])
         self.assertEqual([row["body"] for row in self.store.revisions()], ["Backed up revision"])
-        for key, value in {"roots": [], "paused": True, "startup": False,
+        for key, value in {"roots": [], "project_root": "", "paused": True, "startup": False,
                            "views": None, "hints": False}.items():
             self.assertEqual(self.store.get(key, "missing"), value)
         before, = self.root.glob("notes.pre-restore-*.db")
