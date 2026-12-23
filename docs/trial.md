@@ -30,6 +30,15 @@ The item and routing gates are unmet. Human review speed, the Android trial and 
 | 2 · Organize | Nimbos scenario, correction replay, independent undo, Markdown protections and restore | Review timing and real proposal quality |
 | 3 · Release | Per-user installer, executable smoke run, migration, purge and export | Clean offline PC and real sync provider behavior |
 | 4 · Expand | Two sources for one item, repeatable Gemini JSON import and gated additions | Compatibility with an actual export and real qualifying reviews |
+| 5 · Local models | Ollama embeddings, persisted vectors, review-only Llama and transcript navigation | Check formats against real exports |
+| 6 · Calibration | Local synthetic retrieval comparison and a live bilingual suggestion check | Independent queries, private labels and actual review speed |
+| 7 · Daily use | Background inference, visible indexing progress, recovery and rebuilt Windows package | Clean Windows installation, longer use and separately managed phone sync |
+
+## Live Ollama development run
+
+`python -m engram.calibration` searches both synthetic splits together, including five project cards. This is a harder corpus than the original 25-note evaluation. Nomic indexed 55/55 chunks at 768 dimensions. Of 20 known targets, keyword search found 10 in the top three, bilingual concepts found 19 and the final combined search found 19. Early combined ranking scored 12 because unrelated vector neighbors displaced good lexical matches. The final settings give stronger weight to lexical hits and reduce repeated results from the same revision. The same fixture guided tuning.
+
+Median combined query time was about 29 ms with a warm model. Cold starts can take much longer. A live synthetic ChatGPT import captured a user message and assistant response. Both were searchable and the transcript showed both turns. Llama 3.1 8B proposed the user’s tentative Turkish idea for human review. This smoke test does not establish overall interpretation accuracy.
 
 ## Before testing
 
