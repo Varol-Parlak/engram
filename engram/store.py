@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
+from urllib.parse import unquote
 from uuid import uuid4
 
 from . import search
@@ -144,7 +145,7 @@ class Store:
             self.db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, json.dumps(value)))
 
     def capture(self, path, body, *, root="", written=None, identity="", speaker="user",
-                uncertain=True, missing=()):
+                uncertain=True, missing=(), origin=None, deduplicate_history=False):
         """Return a new revision ID or None. Never open the source for writing."""
         path, root = str(path), str(root)
         key = digest(body)
@@ -171,6 +172,9 @@ class Store:
                     source = matches[0]
             if source:
                 sid = source["id"]
+                if deduplicate_history and self.db.execute(
+                        "SELECT 1 FROM revisions WHERE source_id=? AND digest=? LIMIT 1", (sid, key)).fetchone():
+                    return None
                 if (source["path"], source["identity"], source["root"], source["deleted"]) != (path, identity, root, 0):
                     self.db.execute("UPDATE sources SET path=?,identity=?,root=?,deleted=0 WHERE id=?",
                                     (path, identity, root, sid))
@@ -193,7 +197,7 @@ class Store:
                     return None
             rid, captured = uid(), now()
             self.db.execute("INSERT INTO revisions VALUES (?,?,?,?,?,?,?,?,?,?)",
-                            (rid, sid, path, speaker, written or captured, int(uncertain), captured,
+                            (rid, sid, origin or path, speaker, written or captured, int(uncertain), captured,
                              body, key, int(sensitive(body))))
         self.index = None
         return rid
@@ -277,7 +281,8 @@ class Store:
             if rid not in rows:
                 r = self.db.execute("""SELECT r.*,s.path,s.root,s.deleted FROM revisions r
                                         JOIN sources s ON r.source_id=s.id WHERE r.id=?""", (rid,)).fetchone()
-                rows[rid] = r if (r and source.casefold() in r["path"].casefold()
+                rows[rid] = r if (r and (source.casefold() in r["path"].casefold()
+                                         or source.casefold() in unquote(r["origin"]).casefold())
                                   and (not since or r["written"][:10] >= since)
                                   and (not until or r["written"][:10] <= until)) else None
             if rows[rid]:
