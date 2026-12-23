@@ -6,6 +6,7 @@ import sqlite3
 
 from . import intelligence as ai, windows
 from .local_model import ModelError, ModelUnavailable
+from .model_settings import Settings
 from . import questions
 
 
@@ -46,6 +47,11 @@ class LocalJobs:
         self.retry = self.dirty = self.run_hints = True
         self.status("Embeddings queued")
 
+    def model_changed(self):
+        self.backoff = 0
+        self.skipped.clear()
+        self.run_hints = True
+
     def status(self, text):
         self.app.ai_status.config(text=text)
 
@@ -55,7 +61,7 @@ class LocalJobs:
             self.app.notice("Choose a user message without a sensitive-text warning.")
             return
         self.request = prompt
-        self.app.notice("Llama 3.1 · Suggestion queued for review")
+        self.app.notice("Local suggestion queued for review")
 
     def cancel_question(self):
         self.cancelled.set()
@@ -97,17 +103,22 @@ class LocalJobs:
                         if not context.is_set():
                             self.app.ask.receive(questions.result("The local library could not answer this question."))
                         return
-                    if job == "suggest" and not isinstance(exc, ModelUnavailable):
-                        self.skipped.add(context[0])
-                        self.status(f"Llama · {len(self.skipped)} messages need retry")
-                        self.app.notice("Model could not process this message. It remains searchable.")
-                        return
+                    if job == "suggest":
+                        rid, _, settings = context
+                        self.app.model_controls.check(settings.model, after_inference=True)
+                        if settings != Settings.from_store(self.app.store):
+                            self.app.notice(f"{settings.model} could not process this message.")
+                            return
+                        if not isinstance(exc, ModelUnavailable):
+                            self.skipped.add(rid)
+                            self.status(f"{settings.model} · {len(self.skipped)} messages need retry")
+                            self.app.notice("Model could not process this message. It remains searchable.")
+                            return
+                        self.app.notice(f"{settings.model} unavailable. Check Ollama or use offline rules.")
                     if job != "search":
                         self.backoff = monotonic() + 60
                     if job == "index":
                         self.dirty = True
-                    if job == "suggest":
-                        self.app.notice("Llama unavailable or message too long. Try again or use offline rules.")
                     self.status("Local AI unavailable · Check Ollama or retry")
         app = self.app
         if app.importing:
@@ -129,7 +140,8 @@ class LocalJobs:
             return
         if self.backoff > monotonic():
             return
-        if not (self.dirty or self.pending or (self.run_hints and app.hints.get() and app.llama.get())):
+        model_hints = self.run_hints and app.hints.get() and app.model_hints.get()
+        if not (self.dirty or self.pending or model_hints):
             return
         if not self.retry and (windows.on_battery() or windows.heavy_load()):
             if self.dirty or self.pending:
@@ -142,7 +154,7 @@ class LocalJobs:
             self.submit("index", None, ai.index_batch, app.store.path, self.path, self.catalog,
                         self.dirty, self.retry)
             self.retry = self.dirty = False
-        elif self.run_hints and app.hints.get() and app.llama.get():
+        elif model_hints:
             prompt = app.library.prompt(skip=self.skipped)
             if prompt is None:
                 self.run_hints = False
@@ -151,14 +163,22 @@ class LocalJobs:
 
     def start_suggest(self, prompt, manual):
         rid, body = prompt
-        self.app.notice("Llama 3.1 · Reading a user passage locally…")
-        self.submit("suggest", (rid, manual), ai.suggest_record, body, list(self.app.library.projects.values()))
+        settings = Settings.from_store(self.app.store)
+        self.app.notice(f"{settings.model} · Reading a user passage locally…")
+        self.submit("suggest", (rid, manual, settings), ai.suggest_record, body,
+                    list(self.app.library.projects.values()), settings)
 
     def finished(self, job, context, result):
         app = self.app
         if job == "question":
             if not context.is_set():
                 app.ask.receive(result)
+            if model := result.get("generation_model"):
+                def placement(_status, uses_cpu):
+                    if uses_cpu and not context.is_set():
+                        app.ask.status.set(f"{app.ask.status.get()} {model} is using CPU for generation.")
+
+                app.model_controls.check(model, placement, after_inference=True)
         elif job == "search":
             if app.find.query.get().strip() == context:
                 app.find.refresh(semantic=result)
@@ -169,16 +189,18 @@ class LocalJobs:
                         + (f" · {result['failed']} failed" if result["failed"] else ""))
             if app.find.query.get().strip() and not self.dirty and not self.pending:
                 app.find.request_semantic()
-        else:
-            rid, manual = context
-            if not manual and (not app.hints.get() or not app.llama.get()):
+        elif job == "suggest":
+            rid, manual, settings = context
+            model = settings.model
+            app.model_controls.check(model, after_inference=True)
+            if not manual and (not app.hints.get() or not app.model_hints.get()):
                 return
-            count = app.library.queue_local(rid, result)
+            count = app.library.queue_local(rid, result, model=model)
             app.review.refresh()
             app.book.tab(app.review, text=f"Review  ({len(app.library.proposals)})")
             if manual and count:
                 app.book.select(app.review)
-            app.notice(f"Llama 3.1 · {count} new suggestions awaiting review")
+            app.notice(f"{model} · {count} new suggestions awaiting review")
 
     def close(self):
         self.cancel_question()

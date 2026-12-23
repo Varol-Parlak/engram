@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from . import local_model
+from .model_settings import DEFAULT
 from .search import fold, score
 from .vectors import VectorIndex, CHUNK_SIZE
 
@@ -147,12 +148,8 @@ def search_results(library, query, source="", since="", until="", project=None, 
     return [ranked[key] for key in sorted(weights, key=weights.get, reverse=True)[:limit]]
 
 
-def suggest_record(body, projects):
-    """Prefer explicitly named projects and keep the model context bounded."""
-    folded = fold(body)
-    by_relevance = sorted(projects, key=lambda p: any(
-        fold(n) in folded for n in [p["name"], *p["aliases"]] if n), reverse=True)
-    return local_model.suggest(body, by_relevance[:32])
+def suggest_record(body, projects, settings=DEFAULT):
+    return local_model.suggest(body, projects, settings)
 
 
 def index_home(home):

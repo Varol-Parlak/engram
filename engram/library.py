@@ -4,6 +4,7 @@ import json
 
 from . import policy
 from .interpret import _passages, propose
+from .model_settings import DEFAULT
 from .search import fold
 from .store import digest, now, uid
 
@@ -137,12 +138,11 @@ class Library:
             return row["id"], "\n".join(lines)
         return None
 
-    def queue_local(self, rid, suggestions):
-        from .local_model import CHAT_MODEL
+    def queue_local(self, rid, suggestions, *, model=DEFAULT.model):
         if not self.store.db.execute(
                 "SELECT 1 FROM revisions WHERE id=? AND speaker='user' AND warning=0", (rid,)).fetchone():
             raise ValueError("A saved user passage is required.")
-        return self._queue(rid, suggestions, CHAT_MODEL)
+        return self._queue(rid, suggestions, model)
 
     def process(self, *, repeat=False, limit=None):
         """Process revisions in capture order but apply updates in written order."""

@@ -16,6 +16,7 @@ from .dashboard import Dashboard
 from .jobs import LocalJobs
 from .ask_ui import Ask
 from .memory_ui import Memory
+from .model_ui import ModelControls
 from .project_watch import ProjectWatch
 from .threads import thread_label, show_thread
 from .library import Library
@@ -209,7 +210,7 @@ class App:
         self.thread_button = ttk.Button(self.find.actions, text="Conversation",
                 command=lambda: show_thread(self.root, self.store, self.find.selected()["id"]))
         self.thread_button.pack(side="right", padx=6)
-        self.ask_button = ttk.Button(self.find.actions, text="Ask Llama",
+        self.ask_button = ttk.Button(self.find.actions, text="Suggest for review",
                                      command=lambda: self.jobs.ask(self.find.selected()["id"]))
         self.ask_button.pack(side="right")
         self.hints = tk.BooleanVar(value=self.store.get("hints", False))
@@ -231,12 +232,16 @@ class App:
         self.memory_future = None
         ai_bar = ttk.Frame(self.status)
         ai_bar.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(9, 0))
+        self.model_controls = ModelControls(self.status, self)
+        self.model_controls.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        ttk.Label(bar, textvariable=self.model_controls.warning, style="Muted.TLabel").pack(
+            side="right", before=self.ai_status, padx=(10, 0))
         self.dashboard = Dashboard(self.book, self)
         self.browser = Browser(self.book, self)
         self.book.insert(0, self.dashboard, text="Dashboard")
         self.book.insert(self.review, self.browser, text="Conversations")
         self.book.enable_traversal()
-        self.book.bind("<<NotebookTabChanged>>", self.refresh_browser, add=True)
+        self.book.bind("<<NotebookTabChanged>>", self.on_tab_changed, add=True)
         self.targets = (self.dashboard.focus_default, self.find.entry.focus_set, self.ask.entry.focus_set,
                         self.browser.focus_default, self.review.queue.focus_set, self.projects.projects.focus_set,
                         self.memory.scan.focus_set, self.status.folders.focus_set)
@@ -247,8 +252,8 @@ class App:
         root.bind("<Control-Shift-D>", lambda event: self.toggle_mode())
         ttk.Label(ai_bar, textvariable=self.watch.status, style="Muted.TLabel").pack(side="left")
         ttk.Button(ai_bar, text="Retry indexing", command=self.jobs.reindex).pack(side="right")
-        self.llama = tk.BooleanVar(value=self.store.get("llama", True))
-        ttk.Checkbutton(ai_bar, text="Use Llama 3.1 8B for review hints", variable=self.llama,
+        self.model_hints = tk.BooleanVar(value=self.read_model_hints())
+        ttk.Checkbutton(ai_bar, text="Use local model for review hints", variable=self.model_hints,
                         command=self.toggle_hints).pack(side="right", padx=10)
         self.cleanup = None
         if shell:
@@ -321,6 +326,11 @@ class App:
         if self.book.select() == str(self.browser):
             self.browser.refresh()
 
+    def on_tab_changed(self, _event):
+        self.refresh_browser()
+        if self.book.select() == str(self.status):
+            self.model_controls.refresh()
+
     def refresh(self):
         self.find.refresh()
         self.ask.refresh()
@@ -332,9 +342,13 @@ class App:
         self.dashboard.refresh()
         self.book.tab(self.review, text=f"Review  ({len(self.library.proposals)})")
 
+    def read_model_hints(self):
+        enabled = self.store.get("model_hints")
+        return self.store.get("llama", True) if enabled is None else enabled
+
     def toggle_hints(self):
         self.store.set("hints", self.hints.get())
-        self.store.set("llama", self.llama.get())
+        self.store.set("model_hints", self.model_hints.get())
         self.jobs.run_hints = True
         self.scan_now()
 
@@ -585,8 +599,9 @@ class App:
         self.browser.clear()
         self.library.rebuild()
         self.hints.set(self.store.get("hints", False))
-        self.llama.set(self.store.get("llama", True))
+        self.model_hints.set(self.read_model_hints())
         self.jobs.invalidate(reset=True)
+        self.model_controls.refresh()
         self.scanners = {}
         self.problems, self.pending = [], 0
         self.refresh()
@@ -633,7 +648,7 @@ class App:
             if self.store.get("roots", []):
                 self.store.set("last_scan", now())
             if not windows.on_battery() and not windows.heavy_load():
-                if self.store.get("hints", False) and not (self.llama.get() and self.jobs.enabled):
+                if self.store.get("hints", False) and not (self.model_hints.get() and self.jobs.enabled):
                     processed = self.library.process(limit=20)
                     if policy.run(self.library):
                         self.changed()
@@ -657,6 +672,7 @@ class App:
     def close(self):
         self.watch.stop.set()
         self.jobs.close()
+        self.model_controls.close()
         if self.timer:
             self.root.after_cancel(self.timer)
         if self.cleanup:

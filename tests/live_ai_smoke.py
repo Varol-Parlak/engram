@@ -63,7 +63,7 @@ def run():
             assert not app.library.items
             assert all(p["quote"] in note and p["state"] == "suggested" for p in app.library.proposals.values())
             print("Imported 2 ChatGPT messages, indexed 3 vectors, matched Turkish text, loaded both turns.")
-            print("Llama proposals awaiting review:", len(app.library.proposals))
+            print("Local model proposals awaiting review:", len(app.library.proposals))
         finally:
             app.close()
 
