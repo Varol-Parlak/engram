@@ -59,10 +59,11 @@ class GeminiTests(unittest.TestCase):
                 {"role": "model", "content": "Decision: replace the website"},
                 {"role": "assistant", "content": idea},
                 {"role": "system", "content": "Idea: archive the website"},
+                {"title": "Prompted Decision: close the website"},
             ], "summary": "Decision: redesign the website"},
             {"type": "digest", "messages": [{"role": "user", "content": "Decision: delete the website"}]},
         ]})
-        self.assertEqual((result["added"], result["skipped"]), (3, 2))
+        self.assertEqual((result["added"], result["skipped"]), (3, 3))
         lib.process()
         proposal, = lib.proposals.values()
         self.assertEqual(lib.accept(proposal["id"]), item)

@@ -22,7 +22,8 @@ def _records(data):
     for record in data if isinstance(data, list) else [data]:
         if (isinstance(record, dict) and record.get("type") not in _SUMMARIES
                 and isinstance(record.get("messages"), list)):
-            yield from record["messages"]
+            for message in record["messages"]:
+                yield message if isinstance(message, dict) and "role" in message else None
         else:
             yield record
 
