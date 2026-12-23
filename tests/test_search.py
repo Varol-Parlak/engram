@@ -1,6 +1,6 @@
 import unittest
 
-from engram.search import fold, rank, score
+from engram.search import SearchIndex, fold, rank, score
 
 
 class SearchTests(unittest.TestCase):
@@ -48,6 +48,38 @@ class SearchTests(unittest.TestCase):
     def test_multiword_concepts_require_adjacent_terms(self):
         text = "A voice memo about remote controls."
         self.assertEqual(score("voice control", text), score("voice control", text, semantic=False))
+
+    def test_concepts_survive_inflected_compounds_and_plural_endings(self):
+        text = "A command field for all active repositories."
+        query = "komut kutusundaki yazı ve kod deposu"
+        self.assertGreater(score(query, text), score(query, "Archived repositories"))
+
+    def test_index_uses_the_same_ranking_as_passage_search(self):
+        passages = {
+            "a": "The office restores files from backups.",
+            "d": "Yedekleme arızası bildirimi",
+            "b": "An urgent notification.",
+            "c": "Send a notification.",
+        }
+        for semantic in (False, True):
+            index = SearchIndex(semantic=semantic)
+            for key, text in passages.items():
+                index.add(key, text)
+            keys = list(passages)
+            for query in ("notification", "yedek", "recovery", "?", "BILDIRIMLERI"):
+                with self.subTest(semantic=semantic, query=query):
+                    expected = rank(query, list(passages.values()), semantic=semantic)
+                    self.assertEqual(index.rank(query), [keys[position] for position in expected])
+
+    def test_index_replacement_updates_postings_and_preserves_tie_order(self):
+        index = SearchIndex()
+        index.add("initial", "A pending notification.")
+        index.add("later", "Altyazı düzenle.")
+        index.add("initial", "Altyazı ekle.")
+        self.assertEqual(index.rank("notification"), [])
+        self.assertEqual(index.rank("subtitle"), ["initial", "later"])
+        index.add("initial", "")
+        self.assertEqual(index.rank("altyazi"), ["later"])
 
 
 if __name__ == "__main__":

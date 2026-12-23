@@ -1,5 +1,8 @@
 """Offline lexical retrieval and a small bilingual concept-matching experiment."""
 
+from collections import defaultdict
+from dataclasses import dataclass
+from math import fsum
 import re
 import unicodedata
 
@@ -39,8 +42,65 @@ _CONCEPTS = (
     ("offline", "no internet", "cevrimdisi", "cevrim disi", "internetsiz"),
     ("search", "lookup", "arama", "ara"),
     ("sync", "synchronization", "esitleme", "senkronizasyon"),
+    ("map", "harita", "kroki"),
+    ("spring", "water source", "water fountain", "cesme", "su kaynagi", "su noktasi"),
+    ("dry", "dried up", "kuru", "kurumus"),
+    ("trail", "hiking", "yuruyus", "patika"),
+    ("mountain pass", "gecit"),
+    ("detour", "alternate route", "alternative route", "alternatif rota", "alternatif yol"),
+    ("closed", "blocked", "kapali"),
+    ("borrow", "borrowing", "loan", "odunc"),
+    ("book", "kitap"),
+    ("return date", "iade tarihi", "geri verme tarihi"),
+    ("freezer", "dondurucu"),
+    ("drawer", "cekmece"),
+    ("empty", "bos", "bosalt"),
+    ("date", "tarih"),
+    ("group", "categorize", "grupla", "gruplamak", "ayir", "ayirmak"),
+    ("repository", "repo", "kod deposu", "depo"),
+    ("command box", "command field", "komut kutusu", "komut alani"),
+    ("text", "metin", "yazi"),
+    ("switch", "change", "degistir", "degistirme"),
+    ("erase", "delete", "sil", "silinir", "siliniyor"),
+    ("bookmark", "yer imi", "sayfa isareti"),
+    ("photo", "photograph", "picture", "fotograf", "resim"),
+    ("page", "sayfa"),
+    ("spice", "baharat"),
+    ("bottle", "sise"),
+    ("jar", "kavanoz"),
+    ("lid", "cap", "kapak", "kapag"),
+    ("label", "etiket"),
+    ("print", "printed", "baski", "basili"),
+    ("barcode", "bar code", "barkod"),
+    ("color", "colour", "colored", "coloured", "renk", "reng", "renkli"),
+    ("market stall", "stall", "tezgah"),
+    ("outdoor market", "street market", "pazar", "semt pazari"),
+    ("previous", "last", "onceki", "son"),
+    ("wake", "waking", "resume", "uyanma", "uyandirma"),
+    ("reopen", "open again", "yeniden ac", "yeniden acma"),
+    ("line", "satir"),
+    ("output", "cikti"),
+    ("preview", "onizleme", "on izleme"),
+    ("sample", "example", "ornek", "deneme"),
+    ("monthly", "per month", "aylik"),
+    ("total", "sum", "toplam"),
+    ("exclude", "remove", "haric tut", "cikar", "sayma"),
+    ("compass", "pusula"),
+    ("bearing", "direction", "heading", "yon", "istikamet"),
+    ("editor", "editoru", "duzenleyici"),
+    ("focus", "odak", "odag"),
+    ("summary", "ozet"),
+    ("aloud", "out loud", "read out", "sesli"),
+    ("filename", "file name", "dosya adi"),
+    ("apostrophe", "single quote", "kesme isareti", "tirnak"),
+    ("export", "disa aktar", "disa aktarma"),
+    ("screenshot", "screen capture", "ekran goruntusu"),
 )
-_ALIASES = tuple(tuple(tuple(alias.split()) for alias in group) for group in _CONCEPTS)
+_ALIASES_BY_FIRST_WORD = defaultdict(list)
+for _concept_id, _group in enumerate(_CONCEPTS):
+    for _alias in _group:
+        _first, *_rest = _alias.split()
+        _ALIASES_BY_FIRST_WORD[_first].append((_concept_id, _rest))
 
 
 def fold(text: str) -> str:
@@ -55,40 +115,43 @@ def _tokens(text: str) -> tuple[str, ...]:
     return tuple(_WORD.findall(fold(text)))
 
 
-def _strip_suffixes(word: str, suffixes: tuple[str, ...]) -> set[str]:
+def _strip_suffixes(word: str, suffixes: tuple[str, ...], minimum: int = 4) -> set[str]:
     return {
         word[:-len(suffix)]
         for suffix in suffixes
-        if len(word) >= len(suffix) + 4 and word.endswith(suffix)
+        if len(word) >= len(suffix) + minimum and word.endswith(suffix)
     }
 
 
-def _forms(word: str) -> set[str]:
+def _forms(word: str, minimum: int = 4) -> set[str]:
     # Try outer case endings before possessive and plural endings. Keeping the
     # original form and a four-character minimum limits overmatching.
-    forms = {word} | _strip_suffixes(word, _CASE_SUFFIXES)
-    forms |= {stem for form in forms for stem in _strip_suffixes(form, _POSSESSIVE_SUFFIXES)}
-    forms |= {stem for form in forms for stem in _strip_suffixes(form, ("lar", "ler"))}
+    forms = {word} | _strip_suffixes(word, ("daki", "deki", "taki", "teki", "ndaki", "ndeki"), minimum)
+    forms |= {stem for form in forms for stem in _strip_suffixes(form, _CASE_SUFFIXES, minimum)}
+    forms |= {stem for form in forms for stem in _strip_suffixes(form, _POSSESSIVE_SUFFIXES, minimum)}
+    forms |= {stem for form in forms for stem in _strip_suffixes(form, ("lar", "ler"), minimum)}
     return forms
 
 
 def _concept_forms(word: str) -> set[str]:
-    return _forms(word) | _strip_suffixes(word, ("s",))
+    forms = _forms(word, minimum=3) | _strip_suffixes(word, ("s",), minimum=3)
+    forms |= _strip_suffixes(word, ("inca", "ince", "unca", "unce", "iyor", "uyor", "iyorlar", "uyorlar"))
+    forms |= {stem + "y" for stem in _strip_suffixes(word, ("ies",))}
+    return forms
 
 
-def _concepts(forms: tuple[set[str], ...]) -> set[int]:
-    return {
-        concept
-        for concept, aliases in enumerate(_ALIASES)
-        if any(
-            all(
-                term in token_forms
-                for term, token_forms in zip(alias, forms[start:start + len(alias)], strict=True)
-            )
-            for alias in aliases
-            for start in range(len(forms) - len(alias) + 1)
-        )
-    }
+def _concepts(forms: tuple[set[str], ...]) -> dict[int, int]:
+    """Return each concept and the length of its longest matching alias."""
+    concepts = {}
+    for start, token_forms in enumerate(forms):
+        for token in token_forms:
+            for concept, suffix in _ALIASES_BY_FIRST_WORD.get(token, ()):
+                tail = start + 1
+                if tail + len(suffix) <= len(forms) and all(
+                    term in form for term, form in zip(suffix, forms[tail:tail + len(suffix)], strict=True)
+                ):
+                    concepts[concept] = max(concepts.get(concept, 0), len(suffix) + 1)
+    return concepts
 
 
 def _query_features(query: str, semantic: bool) -> tuple[dict[str, set[str]], dict[int, float]]:
@@ -98,32 +161,44 @@ def _query_features(query: str, semantic: bool) -> tuple[dict[str, set[str]], di
         return words, {}
 
     forms = tuple(map(_concept_forms, tokens))
-    concepts = dict.fromkeys(_concepts(forms), 0.8)
+    concepts = {concept: 0.8 + 0.2 * (length - 1) for concept, length in _concepts(forms).items()}
     if "for" in tokens:
         # In "feature for project", the feature is the main search intent.
         first_context_word = tokens.index("for")
-        concepts.update(dict.fromkeys(_concepts(forms[:first_context_word]), 3.0))
+        for concept in _concepts(forms[:first_context_word]):
+            concepts[concept] += 2.2
     return words, concepts
 
 
-def _score(query_words: dict[str, set[str]], query_concepts: dict[int, float], text: str) -> float:
+@dataclass
+class _Passage:
+    words: set[str]
+    forms: set[str]
+    concepts: set[int]
+
+
+def _passage_features(text: str, semantic: bool) -> _Passage:
     tokens = _tokens(text)
     words = set(tokens) - _STOP_WORDS
-    word_forms = set().union(*map(_forms, words))
-    lexical_score = sum(
-        1.0 if word in words else 0.6 if forms & word_forms else 0.0
+    forms = {form for word in words for form in _forms(word)}
+    concepts = set(_concepts(tuple(map(_concept_forms, tokens)))) if semantic else set()
+    return _Passage(words, forms, concepts)
+
+
+def _score(query_words: dict[str, set[str]], query_concepts: dict[int, float], passage: _Passage) -> float:
+    lexical_score = fsum(
+        1.0 if word in passage.words else 0.6 if forms & passage.forms else 0.0
         for word, forms in query_words.items()
     )
-    if not query_concepts:
-        return lexical_score
-    concepts = _concepts(tuple(map(_concept_forms, tokens)))
-    return lexical_score + sum(query_concepts.get(concept, 0.0) for concept in concepts)
+    return lexical_score + fsum(query_concepts[concept] for concept in query_concepts.keys() & passage.concepts)
 
 
 def score(query: str, text: str, *, semantic: bool = True) -> float:
     """Return the strength of lexical and optional bilingual concept matches."""
     query_words, query_concepts = _query_features(query, semantic)
-    return _score(query_words, query_concepts, text)
+    if not query_words and not query_concepts:
+        return 0.0
+    return _score(query_words, query_concepts, _passage_features(text, bool(query_concepts)))
 
 
 def rank(query: str, passages: list[str], *, semantic: bool = True) -> list[int]:
@@ -133,9 +208,51 @@ def rank(query: str, passages: list[str], *, semantic: bool = True) -> list[int]
         return []
 
     matches = []
-    for index, passage in enumerate(passages):
+    for index, text in enumerate(passages):
+        passage = _passage_features(text, bool(query_concepts))
         relevance = _score(query_words, query_concepts, passage)
         if relevance > 0:
             matches.append((index, relevance))
     matches.sort(key=lambda match: match[1], reverse=True)
     return [index for index, _ in matches]
+
+
+class SearchIndex:
+    """Index passage features once and score only candidates for each query."""
+
+    def __init__(self, *, semantic: bool = True) -> None:
+        self._semantic = semantic
+        self._entries: dict[str, tuple[int, _Passage]] = {}
+        self._postings: dict[str | int, set[str]] = defaultdict(set)
+
+    def add(self, key: str, text: str) -> None:
+        """Add a passage or replace its features while preserving its order."""
+        passage = _passage_features(text, self._semantic)
+        features = passage.forms | passage.concepts
+        order = len(self._entries)
+        old_features = set()
+        if key in self._entries:
+            order, previous = self._entries[key]
+            old_features = previous.forms | previous.concepts
+
+        for feature in old_features - features:
+            posting = self._postings[feature]
+            posting.remove(key)
+            if not posting:
+                del self._postings[feature]
+        for feature in features - old_features:
+            self._postings[feature].add(key)
+        self._entries[key] = order, passage
+
+    def rank(self, query: str) -> list[str]:
+        """Return passage keys in descending score and insertion tie order."""
+        query_words, query_concepts = _query_features(query, self._semantic)
+        features = {form for forms in query_words.values() for form in forms} | query_concepts.keys()
+        candidates = {key for feature in features for key in self._postings.get(feature, ())}
+
+        matches = []
+        for key in candidates:
+            order, passage = self._entries[key]
+            matches.append((-_score(query_words, query_concepts, passage), order, key))
+        matches.sort()
+        return [key for _, _, key in matches]
