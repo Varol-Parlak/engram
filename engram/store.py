@@ -118,6 +118,18 @@ def _upgrade(db):
 
 
 class Store:
+    @classmethod
+    def reader(cls, path):
+        """Open an existing library for an isolated background read, without migrations."""
+        store = cls.__new__(cls)
+        store.path = Path(path)
+        store.db = sqlite3.connect(store.path.resolve().as_uri() + "?mode=ro", uri=True)
+        store.db.row_factory = sqlite3.Row
+        store.db.execute("PRAGMA trusted_schema=OFF")
+        store.db.execute("PRAGMA query_only=ON")
+        store.index = None
+        return store
+
     def __init__(self, path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
