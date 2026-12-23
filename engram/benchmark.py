@@ -19,7 +19,7 @@ def evaluate(data, split="eval"):
     queries = [q for q in data["queries"] if q["target"] in ids]
     if not notes or len(set(ids)) != len(notes):
         raise ValueError("Expected distinct labeled notes for this split")
-    expected = found = filed = right = commitments = count = 0
+    expected = found = filed = right = kind_and_project = commitments = count = 0
     times = []
     tracemalloc.start()
     try:
@@ -41,7 +41,8 @@ def evaluate(data, split="eval"):
                 label = next((it for it in matches if it["kind"] == p["kind"]), None)
                 if p["project_id"] is not None:
                     filed += 1
-                    right += int(bool(label and label["project_id"] == p["project_id"]))
+                    right += int(any(it["project_id"] == p["project_id"] for it in matches))
+                    kind_and_project += int(bool(label and label["project_id"] == p["project_id"]))
                 if label:
                     found += 1
                     labels.remove(label)
@@ -54,7 +55,8 @@ def evaluate(data, split="eval"):
         tracemalloc.stop()
     return dict(split=split, notes=len(notes), queries=len(queries), top3=hits,
                 expected=expected, proposals=count, found=found, filed=filed, correct_project=right,
-                tentative_promoted=commitments, median_propose_ms=round(median(times), 3),
+                correct_kind_and_project=kind_and_project, tentative_promoted=commitments,
+                median_propose_ms=round(median(times), 3),
                 peak_python_kib=round(peak / 1024))
 
 

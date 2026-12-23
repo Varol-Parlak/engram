@@ -78,6 +78,45 @@ class InterpretationTests(unittest.TestCase):
             ("note", "mentioned"), ("task", "open"), ("decision", "decided"), ("task", "done"),
         ])
 
+    def test_directives_accept_project_prefixes_and_keep_literal_evidence(self):
+        for quote, project_id in [
+            ("For Nimbos, verify the playback speed.", "nimbos"),
+            ("Nimbos player — review the progress indicator.", "nimbos"),
+            ("Nimbos'ta bildirim sesini kapatmayı dene.", "nimbos"),
+            ("Nimbos: oynatma hızını test et.", "nimbos"),
+            ("Compare memory usage on both machines.", None),
+        ]:
+            with self.subTest(quote=quote):
+                proposal, = propose(quote, [NIMBOS])
+                self.assertEqual((proposal["kind"], proposal["state"]), ("task", "open"))
+                self.assertEqual(proposal["quote"], quote)
+                self.assertEqual(proposal["project_id"], project_id)
+
+    def test_tentative_directions_and_explicit_policy_choices(self):
+        for quote, expected in [
+            ("Nimbos: could I hide the search field?", "suggested"),
+            ("Arşiv düğmesini alta koysak?", "suggested"),
+            ("Nimbos player: decided to keep the search field.", "decided"),
+            ("Nimbos: kullanıcı etiketi zorunlu kalacak.", "decided"),
+            ("Vazgeçtik, tek bir giriş kullanacağız.", "decided"),
+            ("Nimbos: the label overlaps the search field.", "mentioned"),
+            ("Nimbos yarın bakımda kalacak.", "mentioned"),
+        ]:
+            with self.subTest(quote=quote):
+                proposal, = propose(quote, [NIMBOS])
+                self.assertEqual(proposal["state"], expected)
+
+    def test_ignores_directives_inside_quotes_and_after_reported_speaker(self):
+        text = (
+            '"Two possible changes. Review the search field in Nimbos."\n'
+            "Unrelated excerpt. Assistant: Check the search field in Nimbos.\n"
+            "Nimbos: ~~Remove the search field. Update the help.~~\n"
+            "If we have time, check the search field in Nimbos.\n"
+            "Could the search field in Nimbos be causing this?\n"
+            "Eve geçmeden yoğurt al."
+        )
+        self.assertEqual(propose(text, [NIMBOS]), [])
+
     def test_ignores_unrelated_material_and_code_examples(self):
         text = (
             "# Grocery list\n- Milk\n- [ ] Eggs\n- [x] Tomatoes\n\n"

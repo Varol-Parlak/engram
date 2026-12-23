@@ -11,13 +11,13 @@ _REPORTED = re.compile(
     r"(?i)^\s*(?:[-*+]\s+)?\**(?:assistant|asistan|chatgpt|gemini|ai)\**\s*:"
 )
 _QUOTED = re.compile(
-    r'''"[^"]*"|“[^”]*”|«[^»]*»|(?<!\w)['‘’][^'‘’]*['‘’]|`[^`]*`'''
+    r'''"[^"]*"|“[^”]*”|«[^»]*»|(?<!\w)['‘’][^'‘’]*['‘’]|`[^`]*`|~~[^~]+~~'''
 )
 _ATTRIBUTED = re.compile(
     r"\b(?:assistant|ai|chatgpt|gemini|asistan)\s+(?:said|wrote|suggested|recommended|onermis|onerdi|dedi)\b"
 )
 _TENTATIVE = re.compile(
-    r"\b(?:maybe|perhaps|possibly|probably|what if|could we|we could|i could|should we|"
+    r"\b(?:maybe|perhaps|possibly|probably|what if|could (?:i|we)|we could|i could|should (?:i|we)|"
     r"i might|we might|i(?:'d| would) like to|i want to|i hope|nice to|good idea to|"
     r"thinking about|considering|not sure|belki|acaba|guzel olur|iyi olur|istiyorum|"
     r"olabilir|dusunuyorum|miyim|miyiz)\b"
@@ -35,6 +35,24 @@ _POSTPONED = re.compile(
 _DECIDED = re.compile(
     r"\b(?:i decided|we decided|we agreed|settled on|karar verdim|karar verdik|"
     r"kararlastirdik)\b"
+)
+_DECISION_START = re.compile(r"^(?:decided (?:to|on|that)|agreed (?:to|on|that))\b")
+_POLICY_DECISION = re.compile(
+    r"\b(?:istege bagli|zorunlu|varsayilan|oldugu gibi|degismeden) kalacak[.!…]*$"
+)
+_CHANGED_MIND = re.compile(r"^vazgecti(?:m|k)[,;]\s+.+\b\w+(?:acag|eceg)(?:im|iz)[.!…]*$")
+_QUESTION_IDEA = re.compile(
+    r"\b(?:(?:ac|artir|azalt|birak|degistir|dene|ekle|goster|kaldir|koy|kullan|"
+    r"sakla|sec|tut|ver|yap)(?:sak|sek)|nasil olur)\s*\?$"
+)
+_DIRECTIVE_PREFIX = re.compile(r"^(?:for [^,:]+,|[^:]+?(?::|\s+[—–-]))\s*")
+_ENGLISH_DIRECTIVE = re.compile(
+    r"^(?:please\s+)?(?:add|adjust|benchmark|change|check|compare|create|enable|export|fix|"
+    r"implement|move|remove|rename|replace|review|run|test|try|update|verify)\s+\w"
+)
+_TURKISH_DIRECTIVE = re.compile(
+    r"\w.+\s+(?:ac|ayarla|degistir|dene|duzelt|ekle|guncelle|incele|kaldir|"
+    r"kaydet|kontrol et|test et|uygula)[.!…]*$"
 )
 _DONE = re.compile(
     r"\b(?:(?:i|we) (?:finished|completed|shipped|added|fixed)|"
@@ -79,19 +97,29 @@ def _passages(text: str):
             continue
         if fence or not line or line.startswith((">", "#")) or _REPORTED.match(line):
             continue
-        yield from _SENTENCE_BREAK.split(line)
+        # Keep each quote intact so a sentence inside it cannot become a directive.
+        masked = _QUOTED.sub(lambda match: "_" * len(match[0]), line)
+        start = 0
+        for boundary in _SENTENCE_BREAK.finditer(masked):
+            passage = line[start:boundary.start()]
+            if not _REPORTED.match(passage):
+                yield passage
+            start = boundary.end()
+        if not _REPORTED.match(line[start:]):
+            yield line[start:]
 
 
-def _classification(text: str, has_topic: bool) -> tuple[str, str] | None:
+def _classification(text: str, body: str, has_topic: bool) -> tuple[str, str] | None:
     if _NEGATIVE.search(text):
         return None
-    if _TENTATIVE.search(text) and (has_topic or not text.endswith("?")):
+    if (_TENTATIVE.search(text) and (has_topic or not text.endswith("?"))) or _QUESTION_IDEA.search(text):
         return "idea", "suggested"
     if text.endswith("?") or _CONDITIONAL.search(text):
         return None
     if _POSTPONED.search(text):
         return "task", "postponed"
-    if _DECIDED.search(text):
+    if (_DECIDED.search(text) or _DECISION_START.match(body) or _CHANGED_MIND.match(body)
+            or (has_topic and _POLICY_DECISION.search(body))):
         return "decision", "decided"
     checkbox = _CHECKBOX.match(text)
     if checkbox and has_topic:
@@ -101,7 +129,8 @@ def _classification(text: str, has_topic: bool) -> tuple[str, str] | None:
         return _LABEL_STATES[label[1]]
     if _DONE.search(text):
         return "task", "done"
-    if _OPEN.search(text):
+    if (_OPEN.search(text) or _ENGLISH_DIRECTIVE.match(body)
+            or (has_topic and _TURKISH_DIRECTIVE.fullmatch(body))):
         return "task", "open"
     if has_topic:
         return "note", "mentioned"
@@ -134,7 +163,13 @@ def propose(text: str, projects: list[dict]) -> list[dict]:
             # Multiple topics in one passage leave the scope of intent unclear.
             continue
         title = titles[0] if titles else None
-        classification = _classification(normalized, bool(title or matches))
+        prefix = _DIRECTIVE_PREFIX.match(normalized)
+        body = normalized
+        if prefix and any(pattern.search(prefix[0]) for pattern, _ in aliases):
+            body = normalized[prefix.end():]
+            if not re.search(r"\w", body):
+                continue
+        classification = _classification(normalized, body, bool(title or matches))
         if classification is None:
             continue
         kind, state = classification
