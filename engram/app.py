@@ -7,7 +7,9 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from . import windows
+from . import windows, views
+from .library import Library
+from .organize_ui import Projects, Review
 from .recovery import daily_backup
 from .scanner import Scanner
 from .status import Status
@@ -52,6 +54,9 @@ class Find(ttk.Frame):
             ttk.Entry(filters, textvariable=var, width=width).pack(side="left", padx=(0, 12))
         ttk.Label(filters, text="YYYY-MM-DD", style="Muted.TLabel").pack(side="left")
         self.filters = filters
+        self.project = ttk.Combobox(filters, state="readonly", width=18)
+        self.project.pack(side="right")
+        self.project.bind("<<ComboboxSelected>>", self.schedule)
         self.actions = ttk.Frame(self)
         self.actions.pack(side="bottom", fill="x", pady=(8, 0))
         self.summary = ttk.Label(self.actions, style="Muted.TLabel")
@@ -104,6 +109,14 @@ class Find(ttk.Frame):
         except ValueError:
             self.summary.config(text="Use YYYY-MM-DD for dates")
             return
+        lib = self.app.library
+        names = {p["name"]: k for k, p in lib.projects.items()}
+        self.project["values"] = ["All projects", *names]
+        if self.project.get() not in names:
+            self.project.current(0)
+        pid = names.get(self.project.get())
+        self.ids = {ev["revision_id"] for item in lib.items.values() if item["project_id"] == pid
+                    for ev in item["evidence"]} if pid else None
         self.rows = self.app.store.find(self.query.get(), source=self.source.get(), since=self.since.get(),
                                         until=self.until.get(), ids=self.ids)
         self.list.delete(*self.list.get_children())
@@ -136,6 +149,7 @@ class App:
     def __init__(self, root, home, *, tray=False, shell=True):
         self.root, self.home = root, Path(home)
         self.store = Store(self.home / "engram.sqlite")
+        self.library = Library(self.store)
         self.problems, self.pending, self.busy = [], 0, False
         self.scanners, self.generation = {}, 0
         self.pool = ThreadPoolExecutor(max_workers=1)
@@ -157,7 +171,19 @@ class App:
         self.find = Find(self.book, self)
         self.status = Status(self.book, self)
         self.book.add(self.find, text="Search")
+        self.review = Review(self.book, self)
+        self.projects = Projects(self.book, self)
+        self.book.add(self.review, text="Review")
+        self.book.add(self.projects, text="Projects")
         self.book.add(self.status, text="Status")
+        ttk.Button(self.find.actions, text="File passage…", style="Accent.TButton",
+                   command=lambda: self.projects.manual(self.find.selected()) if self.find.selected() else None
+                   ).pack(side="right")
+        self.hints = tk.BooleanVar(value=self.store.get("hints", False))
+        ttk.Checkbutton(self.status.actions, text="Review hints", variable=self.hints,
+                        command=self.toggle_hints).pack(side="left", padx=5)
+        ttk.Button(self.status.actions, text="Reprocess…", command=self.reprocess).pack(side="left")
+        ttk.Button(self.status.actions, text="Rebuild views", command=self.rebuild).pack(side="left", padx=5)
         self.cleanup = None
         if shell:
             try:
@@ -191,9 +217,56 @@ class App:
     def refresh(self):
         self.find.refresh()
         self.status.refresh()
+        self.review.refresh()
+        self.projects.refresh()
+        self.book.tab(self.review, text=f"Review  ({len(self.library.proposals)})")
+
+    def toggle_hints(self):
+        self.store.set("hints", self.hints.get())
+        self.scan_now()
+
+    def reprocess(self):
+        if messagebox.askyesno("Reprocess notes", "Run offline proposal rules again on all saved user notes? "
+                               "New suggestions will wait for review."):
+            self.library.process(repeat=True)
+            self.refresh()
+
+    def evidence(self, revision_id, quote):
+        row = next((r for r in self.store.revisions() if r["id"] == revision_id), None)
+        if not row or quote not in row["body"]:
+            raise ValueError("Evidence unavailable.")
+        window = tk.Toplevel(self.root)
+        window.title("Stored evidence")
+        ttk.Label(window, text=row["origin"], wraplength=640, padding=12).pack(fill="x")
+        text = ScrolledText(window, width=76, height=24, wrap="word", padx=14, pady=12)
+        text.pack(fill="both", expand=True)
+        text.insert("1.0", row["body"])
+        start = "1.0 + %d chars" % row["body"].index(quote)
+        text.tag_add("quote", start, start + " + %d chars" % len(quote))
+        text.tag_configure("quote", background="#ffebae")
+        text.see(start)
+        text.config(state="disabled")
+
+    def changed(self):
+        self.refresh()
+        try:
+            views.generate(self.home / "Views", self.library.projects, self.library.items,
+                           confirm=lambda copies: messagebox.askyesno(
+                               "Edited views", "Copies saved in Saved edits. Regenerate the edited pages?\n"
+                               + "\n".join(str(p) for p in copies)))
+            self.notice(f"Saved  ·  Markdown in {self.home / 'Views'}")
+        except (OSError, ValueError) as exc:
+            self.notice(f"Database saved. Views need attention. {exc}")
+
+    def rebuild(self):
+        self.library.rebuild()
+        self.store.rebuild()
+        self.changed()
 
     def reset(self):
         self.generation += 1
+        self.library.rebuild()
+        self.hints.set(self.store.get("hints", False))
         self.scanners = {}
         self.problems, self.pending = [], 0
         self.refresh()
@@ -232,6 +305,9 @@ class App:
             if added:
                 self.find.refresh()
             if not windows.on_battery() and not windows.heavy_load():
+                if self.store.get("hints", False) and self.library.process(limit=20):
+                    self.review.refresh()
+                    self.book.tab(self.review, text=f"Review  ({len(self.library.proposals)})")
                 if (self.store.get("last_backup", "")[:10] != now()[:10]
                         and self.store.db.execute("SELECT 1 FROM revisions UNION ALL SELECT 1 FROM events LIMIT 1").fetchone()):
                     daily_backup(self.store, self.home / "backups")

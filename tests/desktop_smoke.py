@@ -53,11 +53,20 @@ def run():
             app.find.refresh()
             assert app.find.selected()["offset"] == source.read_bytes().decode().index("Oyunlar")
             assert app.find.preview.tag_ranges("match")
+            app.library.project("Nimbos", "A coding assistant")
+            app.store.set("hints", True)
+            poll(app)
+            assert {p["title"] for p in app.library.proposals.values()} == {"Voice commands", "Game subtitles"}
+            app.review.accept.invoke()
+            app.root.update()
+            assert len(app.library.items) == 1
+            app.rebuild()
+            assert list((app.home / "Views" / "Projects").glob("*.md"))
             assert source.read_text(encoding="utf-8") == text
             assert not app.errors, app.errors
         finally:
             app.close()
-    print("Desktop capture, restart and passage preview passed")
+    print("Desktop capture, restart, passage preview, review and Markdown rebuild passed")
 
 
 if __name__ == "__main__":

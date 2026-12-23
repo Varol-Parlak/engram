@@ -10,7 +10,13 @@ Engram checks approved folders about every five seconds and waits for two stable
 
 Local data lives in `%LOCALAPPDATA%\Engram`. Protect it with disk encryption. Automatic snapshots keep up to seven daily copies on the same disk while running on AC without heavy load. Use **Back up** to keep a separate copy elsewhere. **Restore** saves the previous database, pauses capture and requires choosing sources again.
 
-## Run the spike
+## Organize
+
+Add project names, aliases and descriptions in **Projects**. Select a search result and choose **File passage** for manual filing. Enable **Review hints** in Status to process captured notes with offline rules. Open **Review** to compare each suggestion with the source and accept, edit, keep unfiled or dismiss it. **Activity** includes undo and lists dependent changes first. Reprocess is explicit and retains prior decisions.
+
+**Rebuild views** replays saved events and recreates the search index and Markdown in the local data folder under `Views`. The app saves edits to generated pages separately and asks before replacing them. Keep personal writing in separate files such as `Notes.md` under an approved source folder.
+
+## Test and measure
 
 Use Python 3.12 or later with SQLite and Tk. No accounts or model downloads are required.
 
