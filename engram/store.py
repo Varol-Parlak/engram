@@ -35,7 +35,8 @@ def sensitive(body):
                           r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-|ghp_)[\w-]{16,}", body))
 
 
-SCHEMA = """
+SCHEMA_VERSION = 2
+V1_SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sources(
  id TEXT PRIMARY KEY, root TEXT NOT NULL, path TEXT NOT NULL UNIQUE,
@@ -50,8 +51,69 @@ CREATE TABLE IF NOT EXISTS events(
  seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL,
  action TEXT NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ignored(root TEXT NOT NULL, token TEXT PRIMARY KEY);
-PRAGMA user_version=1;
 """
+
+V2_SCHEMA = """
+CREATE TABLE IF NOT EXISTS automation(action TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS automation_reviews(
+ seq INTEGER PRIMARY KEY REFERENCES events(seq) ON DELETE CASCADE,
+ action TEXT NOT NULL, correct INTEGER NOT NULL);
+"""
+
+V1_TABLES = {
+    "sources": ("id", "root", "path", "identity", "deleted"),
+    "revisions": ("id", "source_id", "origin", "speaker", "written", "uncertain",
+                  "captured", "body", "digest", "warning"),
+    "settings": ("key", "value"),
+    "events": ("seq", "at", "actor", "action", "data"),
+    "ignored": ("root", "token"),
+}
+V2_TABLES = {
+    "automation": ("action", "enabled"),
+    "automation_reviews": ("seq", "action", "correct"),
+}
+
+
+def _version(db):
+    return db.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _check_tables(db, version):
+    tables = dict(db.execute("SELECT name, type FROM sqlite_master"))
+    expected = V1_TABLES | V2_TABLES if version == SCHEMA_VERSION else V1_TABLES
+    for table, columns in expected.items():
+        if tables.get(table) != "table" or tuple(
+            row[1] for row in db.execute(f"PRAGMA table_xinfo({table})")
+        ) != columns:
+            raise ValueError(f"Invalid database table: {table}")
+
+
+def _upgrade(db):
+    if _version(db) == SCHEMA_VERSION:
+        _check_tables(db, SCHEMA_VERSION)
+        return
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        version = _version(db)
+        if version == SCHEMA_VERSION:
+            _check_tables(db, version)
+            return
+        if version > SCHEMA_VERSION:
+            raise ValueError("Newer database format. Upgrade Engram first.")
+        if version == 0 and not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+            schema = V1_SCHEMA + V2_SCHEMA
+        elif version == 1:
+            validate(db)
+            if any(name.casefold() in V2_TABLES for (name,) in
+                   db.execute("SELECT name FROM sqlite_master")):
+                raise ValueError("Version 1 database contains automation schema")
+            schema = V2_SCHEMA
+        else:
+            raise ValueError("Damaged or incompatible database")
+        # executescript commits an open transaction before running its statements.
+        for statement in schema.strip().rstrip(";").split(";"):
+            db.execute(statement)
+        db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
 
 class Store:
@@ -60,13 +122,14 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path)
         self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.execute("PRAGMA trusted_schema=OFF")
-        self.db.execute("PRAGMA secure_delete=ON")
-        if self.db.execute("PRAGMA user_version").fetchone()[0] > 1:
+        try:
+            self.db.execute("PRAGMA foreign_keys=ON")
+            self.db.execute("PRAGMA trusted_schema=OFF")
+            self.db.execute("PRAGMA secure_delete=ON")
+            _upgrade(self.db)
+        except BaseException:
             self.db.close()
-            raise ValueError("Newer database format. Upgrade Engram first.")
-        self.db.executescript(SCHEMA)
+            raise
         self.index = None
 
     def close(self):
@@ -229,13 +292,14 @@ class Store:
 
 def validate(db):
     db.execute("PRAGMA trusted_schema=OFF")
-    if (db.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
-            or db.execute("PRAGMA foreign_key_check").fetchone()
-            or db.execute("PRAGMA user_version").fetchone()[0] != 1):
+    version = _version(db)
+    if version not in (1, SCHEMA_VERSION):
         raise ValueError("Damaged or incompatible backup")
-    for table in ("sources", "revisions", "settings", "events", "ignored"):
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
-            raise ValueError("Incomplete backup")
+    _check_tables(db, version)
+    if (db.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
+            or db.execute("PRAGMA foreign_key_check").fetchone()):
+        raise ValueError("Damaged or incompatible backup")
+    return version
 
 
 def restore(backup, destination):
@@ -246,12 +310,22 @@ def restore(backup, destination):
         temp = Path(tmp.name)
     try:
         with closing(sqlite3.connect(Path(backup).resolve().as_uri() + "?mode=ro", uri=True)) as src:
-            validate(src)
+            src.execute("BEGIN")
+            version = validate(src)
             with closing(Store(temp)) as target, target.db:
-                for name in ("sources", "revisions", "settings", "events", "ignored"):
-                    rows = src.execute(f"SELECT * FROM {name}")
-                    marks = ",".join("?" for _ in rows.description)
-                    target.db.executemany(f"INSERT INTO {name} VALUES({marks})", rows)
+                tables = V1_TABLES | V2_TABLES if version == SCHEMA_VERSION else V1_TABLES
+                for name, columns in tables.items():
+                    if name == "revisions":
+                        columns = ("rowid",) + columns
+                    names = ",".join(columns)
+                    selection = "action,0" if name == "automation" else names
+                    rows = src.execute(f"SELECT {selection} FROM {name}")
+                    marks = ",".join("?" for _ in columns)
+                    target.db.executemany(f"INSERT INTO {name}({names}) VALUES({marks})", rows)
+                seq = src.execute("SELECT seq FROM sqlite_sequence WHERE name='events'").fetchone()
+                if seq is not None:
+                    target.db.execute("DELETE FROM sqlite_sequence WHERE name='events'")
+                    target.db.execute("INSERT INTO sqlite_sequence VALUES('events',?)", seq)
                 validate(target.db)
         os.replace(temp, dest)
     finally:

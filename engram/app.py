@@ -4,11 +4,12 @@ from datetime import date
 from pathlib import Path
 import sqlite3
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from . import windows, views
 from .library import Library
+from .purge import purge
 from .organize_ui import Projects, Review
 from .recovery import daily_backup
 from .scanner import Scanner
@@ -184,6 +185,8 @@ class App:
                         command=self.toggle_hints).pack(side="left", padx=5)
         ttk.Button(self.status.actions, text="Reprocess…", command=self.reprocess).pack(side="left")
         ttk.Button(self.status.actions, text="Rebuild views", command=self.rebuild).pack(side="left", padx=5)
+        ttk.Button(self.status.actions, text="Export…", command=self.export).pack(side="left")
+        ttk.Button(self.find.actions, text="Purge source…", command=self.purge_selected).pack(side="right", padx=6)
         self.cleanup = None
         if shell:
             try:
@@ -224,6 +227,34 @@ class App:
     def toggle_hints(self):
         self.store.set("hints", self.hints.get())
         self.scan_now()
+
+    def export(self):
+        from .export import export_library
+        parent = filedialog.askdirectory(title="Choose a private location outside your inbox")
+        if parent:
+            try:
+                result = export_library(self.library, Path(parent))
+            except (ValueError, OSError) as exc:
+                messagebox.showerror("Export failed", str(exc))
+            else:
+                messagebox.showinfo("Export complete", str(result))
+
+    def purge_selected(self):
+        row = self.find.selected()
+        if not row:
+            return
+        if not messagebox.askyesno(
+            "Permanently remove source",
+            f"Remove all stored versions and linked evidence for {row['path']}?\n\n"
+            "Items supported only by this source will disappear. This path will be ignored in future scans. "
+            "Originals, provider copies, personal edits, exports and older backups may still contain the text. "
+            "This cannot be undone.", icon="warning", default="no"):
+            return
+        try:
+            purge(self.library, row["source_id"], self.home / "Views")
+        finally:
+            self.reset()
+        self.notice("Source purged from Engram. Original files were left in place.")
 
     def reprocess(self):
         if messagebox.askyesno("Reprocess notes", "Run offline proposal rules again on all saved user notes? "
