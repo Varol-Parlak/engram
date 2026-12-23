@@ -87,3 +87,23 @@ class StoreTests(unittest.TestCase):
         db.close()
         with self.assertRaises(ValueError):
             Store(path)
+
+    def test_literal_phrase_can_include_stop_words_and_punctuation(self):
+        self.store.capture("a", "Bir de • Türkçe\nBir Türkçe de")
+        hit, = self.store.find('"bir de • turkce"')
+        self.assertEqual(hit["passage"], "Bir de • Türkçe")
+
+    def test_changing_approved_parent_keeps_deletion_tracking(self):
+        nested = self.root / "nested"
+        nested.mkdir()
+        path = nested / "sample.md"
+        path.write_text("Saved", encoding="utf-8")
+        for directory in (nested, self.root):
+            scanner = Scanner()
+            for _ in range(2):
+                self.store.reconcile(directory, scanner.scan(directory, []))
+        path.unlink()
+        self.store.reconcile(self.root, scanner.scan(self.root, []))
+        row, = self.store.revisions()
+        self.assertEqual(row["root"], str(self.root))
+        self.assertEqual(row["deleted"], 1)

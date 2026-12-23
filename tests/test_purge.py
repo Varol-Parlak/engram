@@ -9,6 +9,24 @@ from engram.views import generate
 
 
 class PurgeTests(unittest.TestCase):
+    def test_removing_one_source_preserves_independent_correction(self):
+        with TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "test.db")
+            try:
+                lib = Library(store)
+                blue = store.capture("blue", "Captured blue subject")
+                red = store.capture("red", "Captured red subject")
+                key = lib.manual("Corrected title", "idea", "suggested", None,
+                                 revision_id=blue, quote="Captured blue subject")
+                lib.manual("Corrected title", "idea", "suggested", None, item_id=key,
+                           revision_id=red, quote="Captured red subject")
+                sid = next(r["source_id"] for r in store.revisions() if r["id"] == red)
+                purge(lib, sid, Path(tmp) / "views")
+                self.assertEqual(lib.items[key]["title"], "Corrected title")
+                self.assertEqual(len(lib.items[key]["evidence"]), 1)
+            finally:
+                store.close()
+
     def test_purge_scrubs_history_and_keeps_other_evidence(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp)

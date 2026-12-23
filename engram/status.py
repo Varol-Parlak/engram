@@ -319,6 +319,7 @@ class Status(ttk.Frame):
             self.app.notice(f"Restore failed. {error}")
             return
         self.app.reset()
+        self.app.changed()
         if startup:
             try:
                 windows.set_startup(False)

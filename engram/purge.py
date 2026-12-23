@@ -42,7 +42,9 @@ def purge(library, source_id, folder: Path):
                 item["evidence"] = remaining
                 # A merged item's heading or match keys can be copied verbatim
                 # from the purged note. Derive a fresh label from surviving text.
-                if not any(fold(item["title"]) in fold(ev["quote"]) for ev in remaining):
+                title = fold(item["title"])
+                copied_from_removed = any(title in fold(r["body"]) for r in revisions)
+                if copied_from_removed and not any(title in fold(ev["quote"]) for ev in remaining):
                     item["title"] = remaining[-1]["quote"][:150]
                 item["keys"] = [fold(item["title"])]
             if data != event["data"]:

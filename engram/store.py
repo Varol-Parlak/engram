@@ -171,8 +171,9 @@ class Store:
                     source = matches[0]
             if source:
                 sid = source["id"]
-                self.db.execute("UPDATE sources SET path=?,identity=?,deleted=0 WHERE id=?",
-                                (path, identity, sid))
+                if (source["path"], source["identity"], source["root"], source["deleted"]) != (path, identity, root, 0):
+                    self.db.execute("UPDATE sources SET path=?,identity=?,root=?,deleted=0 WHERE id=?",
+                                    (path, identity, root, sid))
                 last = self.db.execute("SELECT digest FROM revisions WHERE source_id=? ORDER BY rowid DESC LIMIT 1",
                                        (sid,)).fetchone()
                 if last and last[0] == key:
@@ -261,14 +262,25 @@ class Store:
     def find(self, query="", *, source="", since="", until="", ids=None, limit=200):
         if self.index is None:
             self.rebuild()
-        rows = {r["id"]: r for r in self.revisions() if source.casefold() in r["path"].casefold()
-                and (not since or r["written"][:10] >= since) and (not until or r["written"][:10] <= until)
-                and (ids is None or r["id"] in ids)}
-        keys = self.index.rank(query) if query.strip() else self.locations.keys()
+        query = query.strip()
+        if len(query) >= 3 and query.startswith('"') and query.endswith('"'):
+            literal = search.fold(query[1:-1])
+            keys = (k for k, (_, _, text) in self.locations.items() if literal in search.fold(text))
+        else:
+            keys = self.index.rank(query) if query else self.locations.keys()
+        rows = {}
         results = []
         for key in keys:
             rid, offset, passage = self.locations[key]
-            if rid in rows:
+            if ids is not None and rid not in ids:
+                continue
+            if rid not in rows:
+                r = self.db.execute("""SELECT r.*,s.path,s.root,s.deleted FROM revisions r
+                                        JOIN sources s ON r.source_id=s.id WHERE r.id=?""", (rid,)).fetchone()
+                rows[rid] = r if (r and source.casefold() in r["path"].casefold()
+                                  and (not since or r["written"][:10] >= since)
+                                  and (not until or r["written"][:10] <= until)) else None
+            if rows[rid]:
                 results.append(dict(rows[rid], offset=offset, passage=passage))
                 if limit and len(results) >= limit:
                     break
