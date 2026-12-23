@@ -6,10 +6,10 @@ if (!(Test-Path -LiteralPath $python)) {
 }
 & $python -m unittest discover
 if ($LASTEXITCODE) { throw "Tests failed" }
-& $python -m tests.desktop_smoke
-if ($LASTEXITCODE) { throw "Desktop smoke test failed" }
-& $python -m tests.ai_desktop_smoke
-if ($LASTEXITCODE) { throw "AI desktop smoke test failed" }
+foreach ($check in "desktop", "ai_desktop", "ask", "memory", "project", "dashboard", "navigation") {
+    & $python -m "tests.${check}_smoke"
+    if ($LASTEXITCODE) { throw "$check desktop smoke test failed" }
+}
 & $python -m PyInstaller --noconfirm --onefile --windowed --name EngramSetup launcher.py
 if ($LASTEXITCODE) { throw "Packaging failed" }
 & $python -m tests.packaged_smoke

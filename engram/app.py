@@ -8,9 +8,11 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from . import intelligence, policy, windows, views, memory
+from . import appearance, intelligence, policy, windows, views, memory
+from .browser_ui import Browser
 from .catalog import import_projects
 from .conversations import import_conversations
+from .dashboard import Dashboard
 from .jobs import LocalJobs
 from .ask_ui import Ask
 from .memory_ui import Memory
@@ -24,28 +26,7 @@ from .scanner import Scanner
 from .status import Status
 from .store import Store, now
 
-INK, MUTED, PAPER, BLUE = "#192a40", "#576981", "#f3f6f9", "#235dba"
-
-
-def theme(root):
-    style = ttk.Style(root)
-    style.theme_use("clam")
-    root.option_add("*Font", "{Segoe UI} 10")
-    style.configure(".", background=PAPER, foreground=INK, font=("Segoe UI", 10))
-    style.configure("Title.TLabel", font=("Segoe UI Semibold", 17))
-    style.configure("Muted.TLabel", foreground=MUTED)
-    style.configure("TButton", background="#e3eaf2", padding=(11, 6), borderwidth=0)
-    style.map("TButton", background=[("active", "#d6e1ed")])
-    style.configure("Accent.TButton", background=BLUE, foreground="white")
-    style.map("Accent.TButton", background=[("active", "#174789")])
-    style.configure("TNotebook", borderwidth=0, tabmargins=0)
-    style.configure("TNotebook.Tab", padding=(20, 10), background=PAPER)
-    style.map("TNotebook.Tab", foreground=[("selected", BLUE)], background=[("selected", "white")])
-    style.configure("Treeview", background="white", fieldbackground="white", rowheight=32, borderwidth=0)
-    style.map("Treeview", background=[("selected", "#dce9fc")], foreground=[("selected", "#153d77")])
-    style.configure("Treeview.Heading", background="#e5ebf1", font=("Segoe UI Semibold", 10))
-    style.configure("TEntry", padding=6, fieldbackground="white")
-    style.configure("TCombobox", padding=5)
+INK = appearance.HEADER
 
 
 class Find(ttk.Frame):
@@ -187,18 +168,30 @@ class App:
         root.title("Engram")
         root.geometry("1120x760")
         root.minsize(990, 690)
-        theme(root)
+        self.dark = self.store.get("dark", False)
+        appearance.apply(root, self.dark)
         header = tk.Frame(root, bg=INK, padx=23, pady=10)
         header.pack(fill="x")
         tk.Label(header, text="Engram", font=("Segoe UI Semibold", 17), bg=INK, fg="white").pack(side="left")
         tk.Label(header, text="LOCAL LIBRARY", font=("Segoe UI", 9, "bold"), bg=INK,
                  fg="#a8cafa").pack(side="left", padx=20)
-        tk.Button(header, text="Exit", relief="flat", bg=INK, fg="white", command=self.close).pack(side="right")
-        self.import_button = ttk.Button(header, text="Import AI conversations", style="Accent.TButton",
+        ttk.Button(header, text="Exit", style="Header.TButton", command=self.close).pack(side="right")
+        self.mode = ttk.Button(header, text="Light mode" if self.dark else "Dark mode",
+                               style="Header.TButton", command=self.toggle_mode)
+        self.mode.pack(side="right", padx=6)
+        ttk.Button(header, text="Shortcuts", style="Header.TButton",
+                   command=self.shortcuts).pack(side="right")
+        self.import_button = ttk.Button(header, text="Import AI conversations", style="HeaderAccent.TButton",
                                         command=self.import_chat)
         self.import_button.pack(side="right", padx=16)
-        self.footer = ttk.Label(root, padding=(22, 7), style="Muted.TLabel")
-        self.footer.pack(side="bottom", fill="x")
+        bar = ttk.Frame(root, padding=(22, 8))
+        bar.pack(side="bottom", fill="x")
+        self.index_progress = ttk.Progressbar(bar, length=110, mode="determinate")
+        self.index_progress.pack(side="right", padx=(10, 0))
+        self.ai_status = ttk.Label(bar, text="Nomic · Waiting for local index", style="Muted.TLabel")
+        self.ai_status.pack(side="right")
+        self.footer = ttk.Label(bar, width=1, style="Muted.TLabel")
+        self.footer.pack(side="left", fill="x", expand=True, padx=(0, 12))
         self.book = ttk.Notebook(root)
         self.watch = ProjectWatch(self)
         self.book.pack(fill="both", expand=True, padx=20, pady=(10, 0))
@@ -237,8 +230,21 @@ class App:
         self.memory_epoch = 0
         ai_bar = ttk.Frame(self.status)
         ai_bar.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(9, 0))
-        self.ai_status = ttk.Label(ai_bar, text="Nomic · Waiting for local index", style="Muted.TLabel")
-        self.ai_status.pack(side="left")
+        self.dashboard = Dashboard(self.book, self)
+        self.browser = Browser(self.book, self)
+        self.book.insert(0, self.dashboard, text="Dashboard")
+        self.book.insert(self.review, self.browser, text="Conversations")
+        self.book.enable_traversal()
+        self.book.bind("<<NotebookTabChanged>>", self.refresh_browser, add=True)
+        self.targets = (self.dashboard.focus_default, self.find.entry.focus_set, self.ask.entry.focus_set,
+                        self.browser.focus_default, self.review.queue.focus_set, self.projects.projects.focus_set,
+                        self.memory.scan.focus_set, self.status.folders.focus_set)
+        for index in range(len(self.targets)):
+            root.bind(f"<Control-Key-{index + 1}>", lambda event, i=index: self.navigate(i))
+        root.bind("<F1>", lambda event: self.shortcuts())
+        root.bind("<Control-i>", lambda event: self.import_chat())
+        root.bind("<Control-Shift-D>", lambda event: self.toggle_mode())
+        ttk.Label(ai_bar, textvariable=self.watch.status, style="Muted.TLabel").pack(side="left")
         ttk.Button(ai_bar, text="Retry indexing", command=self.jobs.reindex).pack(side="right")
         self.llama = tk.BooleanVar(value=self.store.get("llama", True))
         ttk.Checkbutton(ai_bar, text="Use Llama 3.1 8B for review hints", variable=self.llama,
@@ -258,6 +264,8 @@ class App:
         if (not self.store.get("roots", []) and not self.library.projects
                 and not self.store.db.execute("SELECT 1 FROM revisions LIMIT 1").fetchone()):
             self.book.select(self.status)
+        elif self.library.projects:
+            self.book.select(self.dashboard)
         if tray and self.cleanup:
             root.withdraw()
         self.timer = root.after(100, self.scan_now)
@@ -268,12 +276,49 @@ class App:
     def notice(self, text):
         self.footer.config(text=text)
 
+    def toggle_mode(self):
+        self.dark = not self.dark
+        self.store.set("dark", self.dark)
+        appearance.apply(self.root, self.dark)
+        self.mode.config(text="Light mode" if self.dark else "Dark mode")
+        return "break"
+
+    def navigate(self, index):
+        self.book.select(index)
+        self.root.after_idle(self.targets[index])
+        return "break"
+
+    def shortcuts(self):
+        window = tk.Toplevel(self.root)
+        window.title("Keyboard shortcuts")
+        window.transient(self.root)
+        window.bind("<Escape>", lambda _: window.destroy())
+        body = ttk.Frame(window, padding=22)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Keyboard shortcuts", style="Title.TLabel").grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        keys = [("Ctrl + Alt + Space", "Quick search from Windows"),
+                ("Ctrl + L", "Search your library"), ("Ctrl + K", "Ask Engram"),
+                ("Ctrl + I", "Import AI conversations"), ("Ctrl + 1 … 8", "Open a tab by position"),
+                ("Ctrl + Tab", "Next tab"), ("Ctrl + Shift + Tab", "Previous tab"),
+                ("Ctrl + Shift + D", "Switch light and dark modes"), ("F1", "Show keyboard shortcuts")]
+        for row, (key, label) in enumerate(keys, 1):
+            ttk.Label(body, text=key).grid(row=row, column=0, sticky="w", padx=(0, 30), pady=4)
+            ttk.Label(body, text=label, style="Muted.TLabel").grid(row=row, column=1, sticky="w")
+        close = ttk.Button(body, text="Close", command=window.destroy)
+        close.grid(row=len(keys) + 1, column=1, sticky="e", pady=(14, 0))
+        close.focus_set()
+
     def show(self):
         self.root.deiconify()
         self.root.lift()
         self.book.select(self.find)
         self.find.entry.focus_force()
         self.find.entry.selection_range(0, "end")
+
+    def refresh_browser(self, event=None):
+        if self.book.select() == str(self.browser):
+            self.browser.refresh()
 
     def refresh(self):
         self.find.refresh()
@@ -282,6 +327,8 @@ class App:
         self.status.refresh()
         self.review.refresh()
         self.projects.refresh()
+        self.refresh_browser()
+        self.dashboard.refresh()
         self.book.tab(self.review, text=f"Review  ({len(self.library.proposals)})")
 
     def toggle_hints(self):
@@ -527,6 +574,7 @@ class App:
         self.generation += 1
         self.invalidate_memory()
         self.ask.clear()
+        self.browser.clear()
         self.library.rebuild()
         self.hints.set(self.store.get("hints", False))
         self.llama.set(self.store.get("llama", True))
@@ -589,7 +637,7 @@ class App:
                     daily_backup(self.store, self.home / "backups")
                     self.store.set("last_backup", now())
             self.notice(f"{len(added)} new revisions  ·  {self.pending} settling  ·  "
-                        f"{len(self.problems)} issues  ·  Ctrl+Alt+Space for quick search")
+                        f"{len(self.problems) + len(self.watch.problems)} issues")
         except (OSError, sqlite3.Error, ValueError) as exc:
             self.problems.append(f"Scan or backup failed ({type(exc).__name__})")
             self.notice("Check Status for scan or backup errors.")

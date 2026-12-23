@@ -17,6 +17,8 @@ class LocalJobs:
         self.path = ai.vector_path(app.store)
         self.future = self.query = self.request = self.timer = None
         self.dirty = True
+        self.pending = False
+        self.catalog = {}
         self.retry = False
         self.epoch = 0
         self.backoff = 0
@@ -30,6 +32,9 @@ class LocalJobs:
     def invalidate(self, *, reset=False):
         self.dirty = self.run_hints = True
         if reset:
+            self.pending = False
+            self.catalog = {}
+            self.app.index_progress.configure(value=0)
             self.cancel_question()
             self.epoch += 1
             self.request = self.query = None
@@ -76,7 +81,7 @@ class LocalJobs:
         try:
             self._poll()
         finally:
-            self.timer = self.app.root.after(180 if self.future or self.dirty else 400, self.tick)
+            self.timer = self.app.root.after(180 if self.future or self.dirty or self.pending else 400, self.tick)
 
     def _poll(self):
         if self.future:
@@ -124,15 +129,18 @@ class LocalJobs:
             return
         if self.backoff > monotonic():
             return
-        if not self.dirty and not (self.run_hints and app.hints.get() and app.llama.get()):
+        if not (self.dirty or self.pending or (self.run_hints and app.hints.get() and app.llama.get())):
             return
         if not self.retry and (windows.on_battery() or windows.heavy_load()):
-            if self.dirty:
+            if self.dirty or self.pending:
                 self.status("Indexing waits for AC power and lower load")
             return
-        if self.dirty:
-            self.status("Nomic · Indexing locally…")
-            self.submit("index", None, ai.synchronize, self.path, ai.snapshot(app.library), 48, self.retry)
+        if self.dirty or self.pending:
+            if self.dirty:
+                self.status("Nomic · Indexing locally…")
+                self.catalog = {key: body for key, _, _, body in ai.cards(app.library)}
+            self.submit("index", None, ai.index_batch, app.store.path, self.path, self.catalog,
+                        self.dirty, self.retry)
             self.retry = self.dirty = False
         elif self.run_hints and app.hints.get() and app.llama.get():
             prompt = app.library.prompt(skip=self.skipped)
@@ -155,10 +163,11 @@ class LocalJobs:
             if app.find.query.get().strip() == context:
                 app.find.refresh(semantic=result)
         elif job == "index":
-            self.dirty |= bool(result["pending"])
+            self.pending = bool(result["pending"])
+            app.index_progress.configure(maximum=max(1, result["total"]), value=result["indexed"])
             self.status(f"Nomic · {result['indexed']}/{result['total']} passages indexed"
                         + (f" · {result['failed']} failed" if result["failed"] else ""))
-            if app.find.query.get().strip() and not self.dirty:
+            if app.find.query.get().strip() and not self.dirty and not self.pending:
                 app.find.request_semantic()
         else:
             rid, manual = context
