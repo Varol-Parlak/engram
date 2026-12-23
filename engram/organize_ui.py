@@ -230,7 +230,8 @@ class Review(_LibraryView):
         self.queue.delete(*self.queue.get_children())
         proposals = list(self.library.proposals.values())
         for proposal in proposals:
-            self.queue.insert("", "end", iid=proposal["id"], values=(proposal["title"],))
+            label = "Llama · " if proposal.get("engine", "").startswith("llama") else ""
+            self.queue.insert("", "end", iid=proposal["id"], values=(label + proposal["title"],))
         count = len(proposals)
         self.count.configure(text=f"{count} {'suggestion' if count == 1 else 'suggestions'}")
         _select(self.queue, selected)

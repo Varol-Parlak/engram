@@ -116,19 +116,20 @@ class Library:
         self._record("Propose", actor=actor, proposals=added, processed={rid: True})
         return len(added)
 
-    def prompt(self, rid=None):
+    def prompt(self, rid=None, *, skip=()):
         """Select one new user revision. Keep code blocks, quotes and unchanged passages out."""
-        rows = self.store.db.execute("SELECT rowid,* FROM revisions WHERE speaker='user' "
+        rows = self.store.db.execute("SELECT rowid,id,source_id FROM revisions WHERE speaker='user' "
                                      "AND warning=0 AND (? IS NULL OR id=?) ORDER BY rowid", (rid, rid))
         for row in rows:
-            if rid is None and row["id"] in self.processed:
+            if rid is None and (row["id"] in self.processed or row["id"] in skip):
                 continue
+            body = self.store.db.execute("SELECT body FROM revisions WHERE rowid=?", (row["rowid"],)).fetchone()[0]
             previous = self.store.db.execute(
                 "SELECT body FROM revisions WHERE source_id=? AND rowid<? ORDER BY rowid DESC LIMIT 1",
                 (row["source_id"], row["rowid"])).fetchone()
             old = Counter(_passages(previous[0])) if previous and rid is None else Counter()
             lines = []
-            for line in _passages(row["body"]):
+            for line in _passages(body):
                 if old[line]:
                     old[line] -= 1
                 else:

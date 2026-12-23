@@ -8,6 +8,8 @@ if (!(Test-Path -LiteralPath $python)) {
 if ($LASTEXITCODE) { throw "Tests failed" }
 & $python -m tests.desktop_smoke
 if ($LASTEXITCODE) { throw "Desktop smoke test failed" }
+& $python -m tests.ai_desktop_smoke
+if ($LASTEXITCODE) { throw "AI desktop smoke test failed" }
 & $python -m PyInstaller --noconfirm --onefile --windowed --name EngramSetup launcher.py
 if ($LASTEXITCODE) { throw "Packaging failed" }
 & $python -m tests.packaged_smoke

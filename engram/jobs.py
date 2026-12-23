@@ -4,7 +4,7 @@ from time import monotonic
 import sqlite3
 
 from . import intelligence as ai, windows
-from .local_model import ModelError
+from .local_model import ModelError, ModelUnavailable
 
 
 class LocalJobs:
@@ -19,7 +19,7 @@ class LocalJobs:
         self.epoch = 0
         self.backoff = 0
         self.run_hints = True
-        self.labels = {}
+        self.skipped = set()
         if enabled:
             self.timer = app.root.after(200, self.tick)
 
@@ -28,9 +28,11 @@ class LocalJobs:
         if reset:
             self.epoch += 1
             self.request = self.query = None
+            self.skipped.clear()
 
     def reindex(self):
         self.backoff = 0
+        self.skipped.clear()
         self.retry = self.dirty = self.run_hints = True
         self.status("Embeddings queued")
 
@@ -64,13 +66,19 @@ class LocalJobs:
             if epoch == self.epoch:
                 try:
                     self.finished(job, context, future.result())
-                except (ModelError, ValueError, OSError, sqlite3.Error):
-                    self.backoff = monotonic() + 60
+                except (ModelError, ValueError, OSError, sqlite3.Error) as exc:
+                    if job == "suggest" and not isinstance(exc, ModelUnavailable):
+                        self.skipped.add(context[0])
+                        self.status(f"Llama · {len(self.skipped)} messages need retry")
+                        self.app.notice("Model could not process this message. It remains searchable.")
+                        return
+                    if job != "search":
+                        self.backoff = monotonic() + 60
                     if job == "index":
                         self.dirty = True
                     if job == "suggest":
                         self.app.notice("Llama unavailable or message too long. Try again or use offline rules.")
-                    self.status("Local AI paused · Check Ollama or retry")
+                    self.status("Local AI unavailable · Check Ollama or retry")
         app = self.app
         if app.importing:
             return
@@ -82,7 +90,12 @@ class LocalJobs:
             prompt, self.request = self.request, None
             self.start_suggest(prompt, True)
             return
-        if app.store.get("paused", False) or self.backoff > monotonic():
+        if app.store.get("paused", False):
+            self.status("Local indexing paused · Resume capture to continue")
+            return
+        if self.backoff > monotonic():
+            return
+        if not self.dirty and not (self.run_hints and app.hints.get() and app.llama.get()):
             return
         if not self.retry and (windows.on_battery() or windows.heavy_load()):
             if self.dirty:
@@ -93,7 +106,7 @@ class LocalJobs:
             self.submit("index", None, ai.synchronize, self.path, ai.snapshot(app.library), 48, self.retry)
             self.retry = self.dirty = False
         elif self.run_hints and app.hints.get() and app.llama.get():
-            prompt = app.library.prompt()
+            prompt = app.library.prompt(skip=self.skipped)
             if prompt is None:
                 self.run_hints = False
             else:

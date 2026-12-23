@@ -245,7 +245,8 @@ class App:
         root.bind("<Escape>", lambda e: root.withdraw() if self.cleanup else None)
         root.report_callback_exception = self.on_error
         self.refresh()
-        if not self.store.get("roots", []) and not self.library.projects:
+        if (not self.store.get("roots", []) and not self.library.projects
+                and not self.store.db.execute("SELECT 1 FROM revisions LIMIT 1").fetchone()):
             self.book.select(self.status)
         if tray and self.cleanup:
             root.withdraw()
