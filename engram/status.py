@@ -314,8 +314,8 @@ class Status(ttk.Frame):
             parent=self, icon="warning",
         ):
             return
-        if self.app.busy or self.app.importing:
-            self.app.notice("A scan is running. Restore when the scan finishes.")
+        if self.app.busy or self.app.importing or self.app.reading_library() or self.app.watch.running:
+            self.app.notice("Library busy. Pause capture and retry after the current job finishes.")
             return
         store = self.app.store
         startup = store.get("startup", False)

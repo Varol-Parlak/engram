@@ -228,6 +228,7 @@ class App:
         self.memory = Memory(self.book, self)
         self.book.insert(self.status, self.memory, text="Connections")
         self.memory_epoch = 0
+        self.memory_future = None
         ai_bar = ttk.Frame(self.status)
         ai_bar.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(9, 0))
         self.dashboard = Dashboard(self.book, self)
@@ -358,7 +359,14 @@ class App:
     def scan_memory(self):
         self.memory.begin_scan()
         self.memory_epoch += 1
-        self.finish_memory(self.pool.submit(memory.analyze, self.store.path), self.memory_epoch)
+        self.memory_future = self.pool.submit(memory.analyze, self.store.path)
+        self.finish_memory(self.memory_future, self.memory_epoch)
+
+    def reading_library(self):
+        # Windows cannot replace the SQLite file while a background reader has it open.
+        jobs = self.jobs
+        return bool((self.memory_future and not self.memory_future.done()) or
+                    (jobs.future and not jobs.future.done() and jobs.work[0] in {"question", "index"}))
 
     def finish_memory(self, future, epoch):
         if epoch != self.memory_epoch:

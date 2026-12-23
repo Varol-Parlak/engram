@@ -1,11 +1,13 @@
 """Test project monitoring and the timeline dialog using a synthetic project."""
 from pathlib import Path
+from concurrent.futures import Future
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import tkinter as tk
 
 from tests.desktop_smoke import launch
 from tests.live_ai_smoke import wait
+from engram import monitor
 
 
 def run():
@@ -39,6 +41,17 @@ def run():
             app.watch.start()
             wait(app, lambda: not app.watch.running)
             assert len(app.library.projects) == 2
+            (folder.parent / "Third").mkdir()
+            scan = monitor.discover(str(folder.parent), [])
+            updates = monitor.apply_updates(app.library, scan)
+            while not scan.created:
+                next(updates)
+            future = Future()
+            future.set_result(scan)
+            app.jobs.dirty = False
+            app.watch.reset()
+            app.watch.poll(future, updates)
+            assert app.jobs.dirty and len(app.dashboard.projects.get_children()) == 3
             assert not app.errors, app.errors
         finally:
             app.close()

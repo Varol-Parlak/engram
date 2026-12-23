@@ -1,4 +1,5 @@
 """Run manually with python -m tests.desktop_smoke on Windows with Tk."""
+from concurrent.futures import Future
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -69,6 +70,12 @@ def run():
             app.changed()
             with patch("engram.status.filedialog.askopenfilename", return_value=str(snapshot)), \
                     patch("engram.status.messagebox.askokcancel", return_value=True):
+                app.jobs.future = Future()
+                app.jobs.work = "index", None, 0
+                app.status._restore()
+                assert app.library.projects[pid]["name"] == "Renamed"
+                assert "Library busy" in app.footer.cget("text")
+                app.jobs.future = None
                 app.status._restore()
             assert app.store.get("roots") == [] and app.store.get("paused")
             page, = (app.home / "Views" / "Projects").glob("*.md")

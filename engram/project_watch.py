@@ -45,6 +45,10 @@ class ProjectWatch:
             return
         if self.stop.is_set():
             self.running = False
+            if updates is not None:
+                # Earlier batches have already committed. Publish them even when
+                # the user stops tracking or changes the approved parent.
+                self.publish(future.result())
             return
         try:
             scan = future.result()
@@ -60,11 +64,7 @@ class ProjectWatch:
             self.status.set(f"{scan.created} new projects  ·  {scan.documents} READMEs  ·  "
                             f"{scan.commits} commits  ·  {len(scan.problems)} issues")
             app.store.set("project_check", now())
-            if scan.created:
-                app.changed()
-            elif scan.commits or scan.documents:
-                app.jobs.invalidate()
-                app.refresh()
+            self.publish(scan)
         except (OSError, ValueError, sqlite3.Error):
             self.problems = ["Project check interrupted. Check your folder and retry."]
             self.status.set(self.problems[0])
@@ -73,6 +73,13 @@ class ProjectWatch:
         self.running = False
         self.due = monotonic() + 300
         app.status.refresh()
+
+    def publish(self, scan):
+        if scan.created:
+            self.app.changed()
+        elif scan.commits or scan.documents:
+            self.app.jobs.invalidate()
+            self.app.refresh()
 
     def manage(self):
         app = self.app
