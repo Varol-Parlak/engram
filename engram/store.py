@@ -90,23 +90,22 @@ class Store:
             return None
         with self.db:
             source = self.db.execute("SELECT * FROM sources WHERE path=?", (path,)).fetchone()
-            if not source and missing:
-                # Filesystem IDs are only meaningful within the same root and scan.
-                for old in missing:
-                    if identity and old["identity"] == identity:
-                        source = old
-                        break
+            if not source and identity:
+                matches = [old for old in missing if old["root"] == root and old["identity"] == identity]
+                if len(matches) == 1:
+                    source = matches[0]
+            same = []
             if not source:
                 same = self.db.execute("""
                     SELECT s.* FROM sources s JOIN revisions r ON r.source_id=s.id
                     WHERE s.root=? AND r.digest=? AND r.rowid=(
                       SELECT MAX(rowid) FROM revisions WHERE source_id=s.id)
-                    ORDER BY s.deleted LIMIT 1""", (root, key)).fetchone()
-                if same:
-                    if same["deleted"] or any(s["id"] == same["id"] for s in missing):
-                        source = same
-                    else:
-                        return None
+                    """, (root, key)).fetchall()
+                missing_ids = {old["id"] for old in missing}
+                matches = [old for old in same if old["id"] in missing_ids]
+                same = [old for old in same if not old["deleted"]]
+                if len(matches) == 1 and all(old["id"] in missing_ids for old in same):
+                    source = matches[0]
             if source:
                 sid = source["id"]
                 self.db.execute("UPDATE sources SET path=?,identity=?,deleted=0 WHERE id=?",
@@ -115,9 +114,19 @@ class Store:
                                        (sid,)).fetchone()
                 if last and last[0] == key:
                     return None
+                baseline = f"capture-baseline:{sid}"
+                if not last and self.get(baseline) == key:
+                    return None
+                if not last:
+                    self.db.execute("DELETE FROM settings WHERE key=?", (baseline,))
             else:
                 sid = uid()
                 self.db.execute("INSERT INTO sources VALUES(?,?,?,?,0)", (sid, root, path, identity))
+                if same:
+                    # Track the copy's own baseline so later edits have their own history.
+                    self.db.execute("INSERT INTO settings VALUES (?,?)",
+                                    (f"capture-baseline:{sid}", json.dumps(key)))
+                    return None
             rid, captured = uid(), now()
             self.db.execute("INSERT INTO revisions VALUES (?,?,?,?,?,?,?,?,?,?)",
                             (rid, sid, path, speaker, written or captured, int(uncertain), captured,
@@ -126,22 +135,49 @@ class Store:
         return rid
 
     def reconcile(self, root, scan):
-        missing = [s for s in self.db.execute("SELECT * FROM sources WHERE root=? AND deleted=0", (str(root),))
-                   if s["path"] not in scan.present] if scan.complete else []
+        root = str(root)
+        sources = self.db.execute("SELECT * FROM sources WHERE root=?", (root,)).fetchall()
+        paths = {s["path"] for s in sources}
+        missing = [s for s in sources if s["path"] not in scan.present] if scan.complete else []
+        pending_key = f"capture-pending:{root}"
+        previous = self.get(pending_key, {})
+        previous_paths = set(previous.get("paths", []))
+        previous_ids = set(previous.get("sources", []))
+        pending_paths = scan.present - paths - {f.path for f in scan.files} if scan.pending else set()
+        missing = [s for s in missing if not s["deleted"] or s["id"] in previous_ids]
+        missing_identities = {s["identity"] for s in missing if s["identity"]}
+        # Reconcile existing paths and identifiable moves before comparing new copies by content.
+        files = sorted(scan.files, key=lambda f: f.path not in paths and f.identity not in missing_identities)
         added = []
-        for f in scan.files:
-            rid = self.capture(f.path, f.body, root=root, written=f.written, identity=f.identity, missing=missing)
+        for f in files:
+            # A file still on its first probe could be the actual rename target.
+            candidates = [] if f.path in paths else [
+                s for s in missing if (not s["deleted"] or f.path in previous_paths)
+                and (not pending_paths or s["identity"] == f.identity)
+            ]
+            rid = self.capture(f.path, f.body, root=root, written=f.written, identity=f.identity, missing=candidates)
             if rid:
                 added.append(rid)
-            if missing:
-                missing = [s for s in missing if not self.db.execute(
-                    "SELECT 1 FROM sources WHERE id=? AND path=?", (s["id"], f.path)).fetchone()]
-        # A newly named file may still be on its first probe. Preserve its file
-        # identity for the next poll, including a rename concurrent with an edit.
-        if not scan.pending:
+            if candidates:
+                moved = self.db.execute("SELECT id FROM sources WHERE path=?", (f.path,)).fetchone()
+                if moved:
+                    missing = [s for s in missing if s["id"] != moved["id"]]
+        if scan.complete:
+            # A complete listing establishes absence even when an unrelated note is offline.
+            # Match already deleted sources only to possible targets observed at removal.
+            removed = [(s["id"], s["path"]) for s in missing if not s["deleted"]]
+            pending_ids = {sid for sid, _ in removed}
+            if pending_paths & previous_paths:
+                pending_ids.update(s["id"] for s in missing if s["id"] in previous_ids)
             with self.db:
-                self.db.executemany("UPDATE sources SET deleted=1 WHERE id=? AND path=?",
-                                    [(s["id"], s["path"]) for s in missing])
+                self.db.executemany("UPDATE sources SET deleted=1 WHERE id=? AND path=?", removed)
+                if pending_paths and pending_ids:
+                    waiting = {"paths": sorted(pending_paths), "sources": sorted(pending_ids)}
+                    if waiting != previous:
+                        self.db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)",
+                                        (pending_key, json.dumps(waiting)))
+                elif previous:
+                    self.db.execute("DELETE FROM settings WHERE key=?", (pending_key,))
         return added
 
     def revisions(self):
