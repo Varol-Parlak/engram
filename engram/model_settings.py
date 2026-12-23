@@ -12,7 +12,7 @@ def _local_name(name):
 @dataclass(frozen=True)
 class Settings:
     model: str = "qwen3.5:9b"
-    num_ctx: int = 8192
+    num_ctx: int = 16384
     num_batch: int = 128
     temperature: float = 0.0
     think: bool = False
@@ -42,6 +42,8 @@ class Settings:
     def options(self, num_predict):
         options = dict(num_ctx=self.num_ctx, num_batch=self.num_batch,
                        temperature=self.temperature, num_predict=num_predict)
+        # Explicitly request all transformer layers and the output layer.
+        # A different model may have a different number of layers.
         if self.model == DEFAULT.model:
             options["num_gpu"] = 33
         return options

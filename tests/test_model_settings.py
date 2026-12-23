@@ -9,6 +9,12 @@ from engram.store import Store
 
 
 class ModelSettingsTests(unittest.TestCase):
+    def test_generation_defaults(self):
+        self.assertEqual(models.DEFAULT.model, "qwen3.5:9b")
+        self.assertFalse(models.DEFAULT.think)
+        self.assertEqual(models.DEFAULT.options(1200), dict(
+            num_gpu=33, num_ctx=16384, num_batch=128, temperature=0.0, num_predict=1200))
+
     def test_preferences_survive_restart_without_changing_embedding_model(self):
         with TemporaryDirectory() as work:
             path = Path(work) / "engram.sqlite"

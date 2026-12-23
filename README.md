@@ -12,12 +12,18 @@ ZIP import reads recognized conversation or activity JSON entries directly. Limi
 
 ## Local AI
 
-Engram uses Ollama on `127.0.0.1:11434`. It never downloads models or sends prompts to a cloud provider. Start Ollama with `nomic-embed-text:latest` installed for semantic retrieval and `llama3.1:8b` for answers and review. Word search and manual filing work with Ollama stopped.
+Engram connects to Ollama on `127.0.0.1:11434`. Start Ollama with `nomic-embed-text:latest` installed for semantic retrieval and `qwen3.5:9b` for answers and review. Engram uses local models, leaves model storage in place and never downloads weights. Word search and manual filing work with Ollama stopped.
+
+Open **Status → Model settings** to select an installed chat model and set context length, batch size, temperature and thinking. **Refresh** checks Ollama again. Preferences are saved with the library and apply to subsequent requests. Changing generation settings leaves existing Nomic embeddings intact. Turn thinking on for complex questions when the selected model supports it. Review extraction always runs with thinking off.
+
+The Qwen3.5 9B default requests all 33 layers on GPU, a 16,384-token context, batch size 128 and temperature 0. Placement depends on the runner and available memory. **Status** shows the loaded context, placement and model VRAM reported by Ollama, with a warning for partial or complete CPU fallback. If memory is tight, try 8,192 tokens. Ollama can evict an idle model while loading another. A subsequent search loads Nomic again without rebuilding the index.
+
+For larger contexts, check `ollama ps` with both models loaded, inspect the server log for actual offloaded layers and cache type, and check free device memory with `nvidia-smi`. Flash Attention and KV cache precision belong to the Ollama server. Engram leaves those settings alone. A 32,768-token context can benefit from a server using Flash Attention and a quantized KV cache. Compare answer quality and headroom before adopting lower precision.
 
 * **Search** combines words, common Turkish endings, bilingual concepts and Nomic vectors. A quoted phrase searches the literal sequence, ignoring case and accents. The word results appear first while the vector lookup runs.
 * **Ask Engram** (Ctrl+K) answers questions in English or Turkish using your library. Choose a project and dates to narrow the evidence. Try “What changed in the last month?” or “Son bir ayda neler değişti?” Select a citation to inspect the stored passage. Engram checks that each quote appears in its source. The model can still misinterpret evidence. Follow-ups use recent conversation context. Clear the session to start over. Ask sessions are held in memory and excluded from the searchable library.
 * **Connections → Find connections** compares user passages and reviewed items using bilingual rules and available vectors. Check both sources before acting on a possible repeat, conflict, priority change or connection between projects. Dismiss a finding or confirm a repeat to combine evidence. **Review → Activity** lets you undo the combination. Matching is approximate and can miss or misclassify relationships.
-* **Ask Llama** sends the selected user message to local inference. To review new user messages in the background, enable **Review hints** and **Use Llama 3.1 8B for review hints**. Assistant messages, project READMEs and messages flagged as sensitive stay out of Llama review. A generated suggestion needs a matching quote and human approval. The model can miss information.
+* **Suggest for review** sends the selected user message to the local model. To review new user messages in the background, enable **Review hints** and **Use local model for review hints**. Assistant messages, project READMEs and messages flagged as sensitive stay out of model review. A generated suggestion needs a matching quote and human approval. Review shows which model generated each proposal, including older ones.
 * The bottom bar shows indexing progress. Resume capture after a restore. Automatic indexing waits for AC power and lower load. Use **Status → Retry indexing** after fixing a model problem.
 
 The authoritative `engram.sqlite` contains the original text and events. A separate `vectors.sqlite3` maps overlapping chunks of imported user and assistant text, reference documents, cards and reviewed items to normalized float32 vectors. Standard chunks are up to 1,400 characters with 200 characters of overlap. Search compares cosine similarity locally. Backups omit the disposable vector database. A purge or restore clears the index for rebuilding. Protect both files as private data.
@@ -46,7 +52,7 @@ A scan can miss intermediate changes between observations, or files removed befo
 
 ## Organize
 
-Add project names, aliases and descriptions in **Projects**. Select a search result and choose **File passage** for manual filing. Clear the Llama checkbox to use offline rules for hints. Open **Review** to compare suggestions with their source and accept, edit, keep unfiled or dismiss them. **Activity** includes undo and lists dependent changes first. **Reprocess** explicitly runs the rules again and retains prior decisions.
+Add project names, aliases and descriptions in **Projects**. Select a search result and choose **File passage** for manual filing. Clear **Use local model for review hints** to use offline rules for hints. Open **Review** to compare suggestions with their source and accept, edit, keep unfiled or dismiss them. **Activity** includes undo and lists dependent changes first. **Reprocess** explicitly runs the rules again and retains prior decisions.
 
 **Rebuild views** replays saved events and recreates the search index and Markdown in the local data folder under `Views`. The app saves edits to generated pages separately and asks before replacing them. Keep personal writing in separate files such as `Notes.md` under an approved source folder.
 
@@ -70,9 +76,10 @@ python -m tests.desktop_smoke
 python -m tests.ai_desktop_smoke
 python -m engram.benchmark --split tune
 python -m engram.benchmark
+python -m tests.rag_benchmark
 ```
 
-For live local models, run `python -m engram.calibration`, `python -m tests.live_ai_smoke` and `python -m tests.ask_smoke --live`. These use synthetic inputs. The [field trial](docs/trial.md) describes how to measure capture, search and review with private data. Keep real notes, exports, application data and backups outside this repository.
+For live local models, run `python -m engram.calibration`, `python -m tests.live_ai_smoke` and `python -m tests.ask_smoke --live`. Run `python -m tests.rag_benchmark --live` to compare retrieval on the same bilingual cases with and without Nomic, check cited answers against expected facts and measure abstentions. These use synthetic inputs in temporary libraries. The [field trial](docs/trial.md) describes how to measure capture, search and review with private data. Keep real notes, exports, application data and backups outside this repository.
 
 ## Build on Windows
 
