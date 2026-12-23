@@ -25,13 +25,13 @@ _RECENT = re.compile(
     r"\b(?:latest|recent(?:ly)?|newest|last|new|son|sonuncu\w*|guncel|en yeni|yeni)\b"
 )
 _DATE_PHRASE = re.compile(
-    r"(?:past|last|previous|son|gecen)\s+(?:(?:\d{1,3}|one|two|three|six|twelve|"
+    r"\b(?:past|last|previous|son|gecen)\s+(?:(?:\d{1,3}|one|two|three|six|twelve|"
     r"bir|iki|uc|alti|on iki)\s+)?(?:days?|weeks?|months?|years?|gun|hafta|ay|yil)"
-    r"(?:da|de|dir|dur)?"
+    r"(?:da|de|dir|dur)?\b"
 )
 _ACTIVITY = re.compile(
-    r"(?:over|changed|changes|happened|working|worked|work|updates?|updated|"
-    r"degis\w*|neler|yaptim|yapildi|oldu|calistim|gelismeler|wrote|written|yazdim)"
+    r"\b(?:over|changed|changes|happened|working|worked|work|updates?|updated|"
+    r"degis\w*|neler|yaptim|yapildi|oldu|calistim|gelismeler|wrote|written|yazdim)\b"
 )
 _FOLLOWUP = re.compile(
     r"^(?:and|also|what about|how about|peki|ya)\b"
