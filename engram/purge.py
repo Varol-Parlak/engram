@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+from . import policy
 from .search import fold
 from .store import digest, now
 from .views import clear_generated, generate
@@ -58,6 +59,8 @@ def purge(library, source_id, folder: Path):
         db.execute("INSERT INTO events(at,actor,action,data) VALUES(?,?,?,?)",
                    (now(), "system", "Purge", "{}"))
     library.rebuild()
+    for action in policy.ACTIONS:
+        policy.stats(library, action)
     store.rebuild()
     store.db.execute("VACUUM")
     generate(folder, library.projects, library.items)

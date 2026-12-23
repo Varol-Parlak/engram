@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from . import windows, views
+from . import policy, windows, views
 from .library import Library
 from .purge import purge
 from .organize_ui import Projects, Review
@@ -187,6 +187,7 @@ class App:
         ttk.Button(self.status.actions, text="Rebuild views", command=self.rebuild).pack(side="left", padx=5)
         ttk.Button(self.status.actions, text="Export…", command=self.export).pack(side="left")
         ttk.Button(self.status.actions, text="Import Gemini…", command=self.import_chat).pack(side="left", padx=5)
+        ttk.Button(self.status.actions, text="Automation…", command=self.automation).pack(side="left")
         ttk.Button(self.find.actions, text="Purge source…", command=self.purge_selected).pack(side="right", padx=6)
         self.cleanup = None
         if shell:
@@ -228,6 +229,37 @@ class App:
     def toggle_hints(self):
         self.store.set("hints", self.hints.get())
         self.scan_now()
+
+    def automation(self):
+        window = tk.Toplevel(self.root)
+        window.title("Selective automation")
+        window.transient(self.root)
+        window.grab_set()
+        body = ttk.Frame(window, padding=20)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Automatic additions", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(body, wraplength=490, justify="left", text=(
+            "Only explicitly labeled ideas and notes in local files qualify. Each type needs 100 human "
+            "reviews with at most two edits or dismissals. Updates, conflicts and other actions remain "
+            "manual. With Review hints on, these choices apply to eligible pending and future proposals. "
+            "Undo additions in Review → Activity.")).pack(fill="x", pady=12)
+        choices = {}
+        for action, label in policy.ACTIONS.items():
+            info = policy.stats(self.library, action)
+            choices[action] = tk.BooleanVar(value=info["enabled"])
+            control = ttk.Checkbutton(body, text=f"{label}   ·   {info['reviewed']} reviewed, {info['wrong']} changed",
+                                      variable=choices[action])
+            control.pack(anchor="w", pady=4)
+            if not info["eligible"]:
+                control.state(["disabled"])
+
+        def save():
+            for action, var in choices.items():
+                policy.enable(self.library, action, var.get())
+            window.destroy()
+            self.scan_now()
+
+        ttk.Button(body, text="Save choices", style="Accent.TButton", command=save).pack(anchor="e", pady=(12, 0))
 
     def export(self):
         from .export import export_library
@@ -357,9 +389,13 @@ class App:
             if added:
                 self.find.refresh()
             if not windows.on_battery() and not windows.heavy_load():
-                if self.store.get("hints", False) and self.library.process(limit=20):
-                    self.review.refresh()
-                    self.book.tab(self.review, text=f"Review  ({len(self.library.proposals)})")
+                if self.store.get("hints", False):
+                    processed = self.library.process(limit=20)
+                    if policy.run(self.library):
+                        self.changed()
+                    elif processed:
+                        self.review.refresh()
+                        self.book.tab(self.review, text=f"Review  ({len(self.library.proposals)})")
                 if (self.store.get("last_backup", "")[:10] != now()[:10]
                         and self.store.db.execute("SELECT 1 FROM revisions UNION ALL SELECT 1 FROM events LIMIT 1").fetchone()):
                     daily_backup(self.store, self.home / "backups")

@@ -2,6 +2,7 @@
 from collections import Counter
 import json
 
+from . import policy
 from .interpret import _passages, propose
 from .search import fold
 from .store import digest, now, uid
@@ -150,12 +151,15 @@ class Library:
                 fields[k] = old[k]
         return old, fields
 
-    def accept(self, proposal_id, **edits):
+    def accept(self, proposal_id, *, automatic=False, **edits):
         if proposal_id not in self.proposals or not edits.keys() <= FIELDS:
             raise ValueError("Invalid proposal or edited fields.")
         p = self.proposals[proposal_id]
         proof = self._evidence(p["revision_id"], p["quote"])
         old, fields = self.review_defaults(proposal_id)
+        action = policy.classify(self, p)
+        if automatic and (edits or old or not action or not policy.stats(self, action)["enabled"]):
+            raise ValueError("This proposal requires review.")
         changed = {k: v for k, v in edits.items() if v != fields[k]}
         fields.update(edits)
         self._validate(fields)
@@ -169,14 +173,20 @@ class Library:
                     locked=sorted(set(old.get("locked", [])) | changed.keys()),
                     origins=list(dict.fromkeys([*old.get("origins", []), p["project_id"]])),
                     keys=old.get("keys", [fold(p["title"])]), corrected=bool(changed or old.get("corrected")))
-        self._record("Accept edit" if changed else "Accept", items={key: item}, proposals={proposal_id: None})
+        self._record("Auto add" if automatic else ("Accept edit" if changed else "Accept"),
+                     actor="automation" if automatic else "user", items={key: item}, proposals={proposal_id: None})
+        if action and not automatic:
+            policy.record(self, self.events[-1]["seq"], action, not changed)
         return key
 
     def dismiss(self, proposal_id):
         p = self.proposals[proposal_id]
+        action = policy.classify(self, p)
         token = digest(p["quote"].strip())
         matches = {k: None for k, v in self.proposals.items() if digest(v["quote"].strip()) == token}
         self._record("Dismiss", proposals=matches, rejected={token: p["revision_id"]})
+        if action:
+            policy.record(self, self.events[-1]["seq"], action, False)
 
     def merge(self, keep_id, other_id):
         if keep_id == other_id or keep_id not in self.items or other_id not in self.items:
@@ -193,7 +203,7 @@ class Library:
     def history(self):
         for_history = []
         for e in reversed(self.events):
-            if e["actor"] != "user":
+            if e["actor"] not in ("user", "automation"):
                 continue
             data = e["data"]
             summary = next((obj.get("title", obj.get("name", "")) for g in ("items", "projects")
@@ -226,3 +236,5 @@ class Library:
         if later and not cascade:
             raise ValueError("Later changes depend on this action.")
         self._record("Undo", undo=[seq, *later])
+        for action in policy.ACTIONS:
+            policy.stats(self, action)
