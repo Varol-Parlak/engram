@@ -68,6 +68,36 @@ class AskRetrievalTests(unittest.TestCase):
         self.assertEqual(rows[0]["revision_id"], newest)
         self.assertTrue(all(row["project_id"] == self.cedar for row in rows))
 
+    def test_followup_prioritizes_new_terms_and_retains_older_project_scope(self):
+        stale = self.save("backup", "The backup rotation schedule uses monthly offline storage media.",
+                          project=self.cedar)
+        match = self.save("restore", "The restore drill timing was twenty minutes.", project=self.cedar)
+        outside = self.save("other-restore", "The restore drill timing was twelve minutes.", project=self.beacon)
+        history = [("What is the Cedar backup rotation schedule for monthly offline storage media?", "Monthly.")]
+        history.extend([
+            ("And the latest?", "An incremental backup completed."),
+            ("What about that?", "It has been documented."),
+            ("Peki sonra?", "Yeni bir plan yapıldı."),
+            ("And then?", "There was another update."),
+            ("Peki o?", "Bu da belgelendi."),
+        ])
+        rows = retrieve(self.library, "What about its restore drill timing?", history=history)
+        ids = [row["revision_id"] for row in rows]
+        self.assertEqual(ids[0], match)
+        self.assertIn(stale, ids)
+        self.assertNotIn(outside, ids)
+
+    def test_matching_line_keeps_adjacent_attribution_from_a_long_revision(self):
+        qualification = "This was the assistant’s suggestion from the previous review."
+        sentence = "Switch to quarterly backup rehearsals."
+        body = "Measurements were filed.\n" * 60 + qualification + "\n" + sentence + "\n" + (
+            "Material samples are ready.\n" * 60)
+        revision = self.save("review-notes", body, project=self.cedar)
+        rows = retrieve(self.library, "Which backup rehearsal was suggested for Cedar?")
+        excerpt = next(row["text"] for row in rows if row["revision_id"] == revision)
+        self.assertIn(qualification + "\n" + sentence, excerpt)
+        self.assertIn(excerpt, body)
+
     def test_broad_activity_request_respects_the_date_range(self):
         self.save("early", "The layout has a second column.", day="2025-01-01")
         older = self.save("mid", "The list uses headings.", day="2025-03-01")

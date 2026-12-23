@@ -9,6 +9,7 @@ from unittest.mock import patch
 from datetime import date
 from engram.library import Library
 from engram.local_model import ModelUnavailable
+from engram.model_settings import Settings
 from engram.questions import respond, relative_start
 from engram.store import Store
 
@@ -45,10 +46,14 @@ class QuestionTests(unittest.TestCase):
             answer.assert_not_called()
 
     def test_no_model_still_shows_original_evidence(self):
+        settings = Settings(model="synthetic:9b", num_ctx=4096, think=True)
+        with closing(Store(self.path)) as store:
+            settings.save(store)
         with patch("engram.questions.answer_model.answer", side_effect=ModelUnavailable("unavailable")):
             result = respond(self.path, self.q)
         self.assertEqual(result["sources"][0]["revision_id"], self.rid)
-        self.assertTrue(result["error"])
+        self.assertIn(settings.model, result["error"])
+        self.assertEqual(result["generation_model"], settings.model)
         self.assertFalse(result["claims"])
 
     def test_cited_answer_does_not_create_its_own_evidence(self):
@@ -71,6 +76,13 @@ class QuestionTests(unittest.TestCase):
             new = store.capture(f"git://{cedar}/{'b' * 40}", "bbbbbbbbbbbb Widen the table margins.",
                                 root=root, speaker="reference", written="2025-03-08")
         history = [("What changed in Cedar over the past month?", "The table margins widened.")]
+        history.extend([
+            ("And then?", "There was a short review."),
+            ("Peki sonra?", "Son düzenlemeler görüşüldü."),
+            ("And after that?", "The final note mentioned the margins."),
+            ("Peki o?", "Tablo genişletildi."),
+            ("What about that?", "The team kept the layout."),
+        ])
         with patch("engram.questions.date", wraps=date) as calendar, patch(
                 "engram.questions.answer_model.answer", return_value=[]):
             calendar.today.return_value = date(2025, 3, 31)
@@ -79,3 +91,28 @@ class QuestionTests(unittest.TestCase):
                                  since="2025-01-01", until="2025-01-31")
         self.assertEqual([source["revision_id"] for source in followed["sources"]], [new])
         self.assertEqual([source["revision_id"] for source in overridden["sources"]], [old])
+
+    def test_vector_query_uses_questions_only_for_followups(self):
+        history = [("What is the Cedar command palette idea?", "Invented instructions for Beacon.")]
+        history.extend([("And the latest?", "No recorded update.")] * 6)
+        self.path.with_name("vectors.sqlite3").touch()
+        with patch("engram.questions.intelligence.lookup", return_value=[]) as lookup, patch(
+                "engram.questions.answer_model.answer", return_value=[]):
+            respond(self.path, "What is export?", history=history)
+            self.assertEqual(lookup.call_args.args[1], "What is export?")
+            respond(self.path, "Peki en son ne?", history=history)
+            query = lookup.call_args.args[1]
+            self.assertIn("Cedar command palette", query)
+            self.assertNotIn("Beacon", query)
+
+    def test_long_question_and_complete_settings_reach_answer_model(self):
+        settings = Settings(model="synthetic:9b", num_ctx=8192, num_batch=64, temperature=0.2)
+        with closing(Store(self.path)) as store:
+            settings.save(store)
+        question = "Please check existing notes. " * 83 + self.q
+        with patch("engram.questions.answer_model.answer", return_value=[]) as model:
+            outcome = respond(self.path, question)
+        self.assertGreater(len(question), 2000)
+        self.assertEqual(model.call_args.args[0], question)
+        self.assertEqual(model.call_args.kwargs["settings"], settings)
+        self.assertEqual(outcome["generation_model"], settings.model)

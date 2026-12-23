@@ -1,14 +1,17 @@
 """An in-memory question session with passage-level citations."""
+from collections import deque
 from datetime import date
 import tkinter as tk
 from tkinter import font, ttk
+
+from .ask_retrieval import HISTORY_LIMIT
 
 
 class Ask(ttk.Frame):
     def __init__(self, parent, app):
         super().__init__(parent, padding=(5, 12))
         self.app = app
-        self.history = []
+        self.history = deque(maxlen=HISTORY_LIMIT)
         self.pending = None
         self.turns = 0
         self.project_ids = [None]

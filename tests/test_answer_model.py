@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from engram import answer_model, local_model
+from engram import answer_model, local_model, model_settings
 
 
 def source(text, speaker="user"):
@@ -28,7 +28,8 @@ class AnswerModelTests(unittest.TestCase):
                              [claim])
         endpoint, payload = post.call_args.args
         self.assertEqual(endpoint, "/api/chat")
-        self.assertEqual(payload["model"], local_model.CHAT_MODEL)
+        self.assertEqual(payload["model"], model_settings.DEFAULT.model)
+        self.assertFalse(payload["think"])
         self.assertNotIn("tools", payload)
         self.assertFalse(payload["stream"])
         self.assertEqual([message["role"] for message in payload["messages"]], ["system", "user"])
@@ -44,6 +45,7 @@ class AnswerModelTests(unittest.TestCase):
         invalid = [dict(claim, source=index) for index in (0, 3, True, "1", 1.0)]
         invalid.extend([
             dict(claim, quote="The CSV importer"), dict(claim, quote=""), dict(claim, quote=" "),
+            dict(claim, quote="."),
             dict(claim, quote="Maybe add the calendar."), dict(claim, text="Include the importer [3]."),
             dict(claim, citation=3), {"text": "Add a calendar."},
         ])
@@ -51,21 +53,77 @@ class AnswerModelTests(unittest.TestCase):
             with patch.object(local_model, "_post", return_value=chat_response(claim, *batch)):
                 self.assertEqual(answer_model.answer("What should we include?", sources, []), [claim])
 
+    def test_duplicate_claims_use_the_first_verified_citation(self):
+        sources = [source("Keep the Cedar maps offline."), source("The maps stay offline.")]
+        claim = {"text": "You kept the maps offline.", "source": 1, "quote": "Keep the Cedar maps offline."}
+        duplicate = {"text": "You  kept the maps offline", "source": 2, "quote": "The maps stay offline."}
+        with patch.object(local_model, "_post", return_value=chat_response(claim, duplicate)):
+            self.assertEqual(answer_model.answer("What did we keep offline?", sources, []), [claim])
+
     def test_bounds_context_and_validates_against_sent_excerpts(self):
         source_text = "a" * 2000 + "Hidden tail"
         claim = {"text": "Hidden tail", "source": 2, "quote": "Hidden tail"}
         sources = [source("")] + [source(source_text)] * 15
-        history = [("Old question", "Old answer")] * 5 + [("Recent question", "b" * 2000)]
+        settings = model_settings.Settings(num_ctx=2048)
         with patch.object(local_model, "_post", return_value=chat_response(claim)) as post:
-            self.assertEqual(answer_model.answer("What happened?", sources, history), [])
+            self.assertEqual(answer_model.answer("What happened?", sources, [], settings=settings), [])
         payload = post.call_args.args[1]
-        content = payload["messages"][1]["content"]
+        system, content = (message["content"] for message in payload["messages"])
         data = json.loads(content)
-        self.assertLessEqual(len(content.encode("utf-8")), answer_model._MAX_INPUT_BYTES)
+        self.assertLessEqual(model_settings.estimate_tokens(content), model_settings.input_budget(
+            settings, system, payload["options"]["num_predict"]))
         self.assertEqual(data["sources"][0]["source"], 2)
         self.assertNotIn("Hidden tail", content)
-        self.assertEqual(len(data["history"]), 2)
-        self.assertEqual(data["history"][-1]["question"], "Recent question")
+        schema = payload["format"]["properties"]["claims"]["items"]["properties"]["source"]
+        self.assertEqual(schema["enum"], [entry["source"] for entry in data["sources"]])
+
+    def test_long_question_stays_whole_and_ranked_turkish_evidence_fits(self):
+        quote = "Şifreli Cedar yedeklerini perşembe günü geri yükledik."
+        text = "Pazartesi çizelgesi ekip içinde paylaşıldı. " * 6 + quote + " " + (
+            "Ölçüm sonuçları bir sonraki toplantıya bırakıldı. " * 18)
+        sources = [source(text)] + [source("Çevrimdışı çalışma notları daha sonra incelenecek. " * 18)] * 9
+        question = ("Please consult the archived Cedar notes. " * 35
+                    + "Which day did we restore the encrypted backups?")
+        settings = model_settings.Settings(model="synthetic:9b", num_ctx=4096, num_batch=32, think=True)
+        claim = {"text": "You restored the encrypted backups on Thursday.", "source": 1, "quote": quote}
+        with patch.object(local_model, "_post", return_value=chat_response(claim)) as post:
+            self.assertEqual(answer_model.answer(question, sources, [], settings=settings), [claim])
+        payload = post.call_args.args[1]
+        system, content = (message["content"] for message in payload["messages"])
+        self.assertEqual(json.loads(content)["question"], question)
+        self.assertEqual(payload["model"], settings.model)
+        self.assertTrue(payload["think"])
+        self.assertEqual(payload["options"]["num_batch"], 32)
+        self.assertGreater(payload["options"]["num_predict"], 1200)
+        self.assertLessEqual(model_settings.estimate_tokens(content), model_settings.input_budget(
+            settings, system, payload["options"]["num_predict"]))
+        self.assertIn("English", system)
+
+    def test_followup_prompt_keeps_the_older_anchor_and_recent_history(self):
+        anchor = ("What were Cedar's backup and restoration plans?", "The team chose a weekly backup.")
+        history = [("Which colour did Beacon use?", "Blue."), anchor]
+        history.extend([
+            ("And the latest?", "The incremental backup ran on Thursday."),
+            ("Were there updates to it?", "A backup report was circulated."),
+            ("Peki sonra?", "Geri yükleme alıştırması planlandı."),
+            ("What about its restore drill?", "The team planned a Monday drill."),
+            ("Peki o?", "Geri yükleme testi başarılı oldu."),
+        ])
+        with patch.object(local_model, "_post", return_value=chat_response()) as post:
+            answer_model.answer("Peki onun sonucu neydi?", [source("Geri yükleme testi başarılı oldu.")], history)
+        _, payload = post.call_args.args
+        self.assertIn("Türkçe", payload["messages"][0]["content"])
+        visible = json.loads(payload["messages"][1]["content"])["history"]
+        self.assertEqual(visible[0], {"question": anchor[0], "answer": anchor[1]})
+        self.assertEqual(visible[-1]["question"], history[-1][0])
+        self.assertNotIn("Beacon", json.dumps(visible))
+
+    def test_question_that_cannot_fit_is_never_truncated_and_sent(self):
+        with patch.object(local_model, "_post") as post:
+            with self.assertRaises(answer_model.ContextLimit):
+                answer_model.answer("🗺️" * 700, [source("The map opens offline.")], [],
+                                    settings=model_settings.Settings(num_ctx=2048))
+        post.assert_not_called()
 
     def test_returns_no_claims_without_evidence(self):
         with patch.object(local_model, "_post") as post:
