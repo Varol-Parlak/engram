@@ -276,14 +276,30 @@ class Store:
         self.index = index
 
     def find(self, query="", *, source="", since="", until="", ids=None, limit=200):
+        query = query.strip()
+        if not query:
+            # Browsing recent activity should not tokenize an entire imported archive.
+            results = []
+            for row in self.db.execute("""
+                SELECT r.*,s.path,s.root,s.deleted FROM revisions r JOIN sources s ON r.source_id=s.id
+                ORDER BY r.written DESC,r.rowid DESC"""):
+                if (ids is not None and row["id"] not in ids
+                        or since and row["written"][:10] < since or until and row["written"][:10] > until
+                        or source and source.casefold() not in row["path"].casefold()
+                        and source.casefold() not in unquote(row["origin"]).casefold()):
+                    continue
+                for offset, passage in passages(row["body"]):
+                    results.append(dict(row, offset=offset, passage=passage))
+                    if limit and len(results) >= limit:
+                        return results
+            return results
         if self.index is None:
             self.rebuild()
-        query = query.strip()
         if len(query) >= 3 and query.startswith('"') and query.endswith('"'):
             literal = search.fold(query[1:-1])
             keys = (k for k, (_, _, text) in self.locations.items() if literal in search.fold(text))
         else:
-            keys = self.index.rank(query) if query else self.locations.keys()
+            keys = self.index.rank(query)
         rows = {}
         results = []
         for key in keys:

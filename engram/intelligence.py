@@ -1,5 +1,6 @@
 """Connect immutable sources, project cards and reviewed items to a rebuildable index."""
 from contextlib import closing
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -39,6 +40,29 @@ def synchronize(path, records, limit=32, retry=False):
         if retry:
             index.retry_failed()
         return index.sync(records, limit=limit)
+
+
+def index_batch(database, path, catalog, reconcile, retry=False, limit=48):
+    """Resume from the sidecar queue without rereading the entire chat archive."""
+    from .store import Store, digest
+
+    with closing(Store.reader(database)) as store, closing(VectorIndex(path)) as index:
+        @lru_cache(maxsize=2)
+        def load(key):
+            if key in catalog:
+                return catalog[key]
+            row = store.db.execute("SELECT body FROM revisions WHERE id=?", (key[2:],)).fetchone()
+            if row is None:
+                raise ValueError("Library changed during indexing")
+            return row[0]
+
+        if retry:
+            index.retry_failed()
+        if reconcile:
+            digests = {"r:" + rid: checksum for rid, checksum in store.db.execute("SELECT id,digest FROM revisions")}
+            digests.update({key: digest(body) for key, body in catalog.items()})
+            index.reconcile(digests, load)
+        return index.embed_pending(load, limit)
 
 
 def lookup(path, query):

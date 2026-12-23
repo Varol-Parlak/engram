@@ -41,6 +41,29 @@ class IntelligenceTests(unittest.TestCase):
         self.assertEqual(rows[0]["id"], "p:" + key)
         self.assertFalse(rows[1].get("card"))
 
+    @patch("engram.local_model.embed", side_effect=lambda texts: [[1, 0] for _ in texts])
+    def test_batch_resume_reads_only_pending_text(self, embed):
+        for n in range(4):
+            self.store.capture(str(n), f"Passage {n}")
+        args = self.store.path, self.path, {"p:cedar": "Cedar"}
+        stats = ai.index_batch(*args, reconcile=True, limit=2)
+        self.assertEqual(stats["pending"], 3)
+        with patch.object(ai.VectorIndex, "reconcile", side_effect=AssertionError):
+            stats = ai.index_batch(*args, reconcile=False)
+        self.assertEqual(stats["indexed"], 5)
+        self.assertEqual(embed.call_count, 2)
+        self.assertEqual(ai.index_batch(*args, reconcile=True)["pending"], 0)
+        self.assertEqual(embed.call_count, 2)
+
+    def test_browsing_recent_passages_does_not_build_a_full_search_index(self):
+        self.store.capture("one", "Older passage", written="2024-01-01")
+        rid = self.store.capture("two", "New\nSecond", written="2025-01-01")
+        self.assertEqual([r["passage"] for r in self.store.find(limit=2)], ["New", "Second"])
+        self.assertEqual(len(self.store.find(source="one", until="2024-01-01")), 1)
+        self.assertEqual(len(self.store.find(ids={rid}, since="2025-01-01")), 2)
+        self.assertIsNone(self.store.index)
+        self.assertTrue(self.store.find("Older"))
+
     def test_model_output_only_enters_review_and_replay_never_infers(self):
         quote = "Idea: color palette editor"
         rid = self.store.capture("user.md", quote)

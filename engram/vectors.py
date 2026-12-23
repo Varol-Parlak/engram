@@ -99,11 +99,16 @@ class VectorIndex:
 
     def sync(self, records: dict[str, str], *, limit: int | None = None) -> dict:
         """Reconcile a full snapshot and embed at most limit pending chunks."""
+        digests = {key: hashlib.sha256(body.encode("utf-8")).hexdigest()
+                   for key, body in records.items()}
+        self.reconcile(digests, records.__getitem__)
+        return self.embed_pending(records.__getitem__, limit)
+
+    def reconcile(self, digests, load):
+        """Read text only for new or changed records."""
         from . import local_model
 
         signature = _signature(local_model)
-        digests = {key: hashlib.sha256(body.encode("utf-8")).hexdigest()
-                   for key, body in records.items()}
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             current = self.db.execute("SELECT value FROM properties WHERE name='signature'").fetchone()
@@ -113,20 +118,23 @@ class VectorIndex:
             stored = dict(self.db.execute("SELECT key, digest FROM records"))
             invalid = (key for key, digest in stored.items() if digests.get(key) != digest)
             self.db.executemany("DELETE FROM records WHERE key=?", ((key,) for key in invalid))
-            for key in records:
+            for key in digests:
                 if stored.get(key) == digests[key]:
                     continue
                 self.db.execute("INSERT INTO records VALUES (?, ?, ?)", (key, digests[key], uuid4().hex))
                 self.db.executemany("INSERT INTO chunks (key, offset) VALUES (?, ?)",
-                                    ((key, offset) for offset in _chunk_offsets(records[key])))
-            pending = self.db.execute("""
-                SELECT c.key, c.offset, r.generation FROM chunks c JOIN records r USING (key)
-                WHERE c.vector IS NULL AND c.failed=0 ORDER BY c.key, c.offset LIMIT ?
-            """, (-1 if limit is None else max(0, limit),)).fetchall()
+                                    ((key, offset) for offset in _chunk_offsets(load(key))))
 
+    def embed_pending(self, load, limit):
+        from . import local_model
+
+        pending = self.db.execute("""
+            SELECT c.key, c.offset, r.generation FROM chunks c JOIN records r USING (key)
+            WHERE c.vector IS NULL AND c.failed=0 ORDER BY c.key, c.offset LIMIT ?
+        """, (-1 if limit is None else max(0, limit),)).fetchall()
         for start in range(0, len(pending), BATCH_SIZE):
             batch = pending[start:start + BATCH_SIZE]
-            texts = [records[key][offset:offset + CHUNK_SIZE] for key, offset, _ in batch]
+            texts = [load(key)[offset:offset + CHUNK_SIZE] for key, offset, _ in batch]
             vectors = _embed_batch(local_model, texts)
             with self.db:
                 self.db.executemany("""
