@@ -242,14 +242,13 @@ class Review(_LibraryView):
     def _display(self):
         proposal = self._proposal()
         project_choices = tuple((project["id"], project["name"]) for project in self.library.projects.values())
-        if self.current != proposal or self.project_choices != project_choices:
-            self.form.load(proposal or {}, self.library.projects, enabled=bool(proposal))
+        target, defaults = self.library.review_defaults(proposal["id"]) if proposal else (None, {})
+        if self.current != (proposal, defaults) or self.project_choices != project_choices:
+            self.form.load(defaults, self.library.projects, enabled=bool(proposal))
             self.incoming.load([proposal] if proposal else [], "New suggestions appear here when available.")
-            self.current, self.project_choices = proposal, project_choices
+            self.current, self.project_choices = (proposal, defaults), project_choices
         for button in (self.accept, self.unfiled, self.dismiss):
             _enable(button, bool(proposal))
-        target_id = proposal.get("target_id") if proposal else None
-        target = self.library.items.get(target_id)
         if target:
             self.target_label.configure(text=f"Existing item · {target['title']} ({target['state']})")
             evidence = sorted(target["evidence"], key=lambda proof: proof.get("written", ""), reverse=True)
@@ -259,13 +258,14 @@ class Review(_LibraryView):
             if not self.existing.winfo_manager():
                 self.existing.pack(fill="both", expand=True)
         else:
-            self.target_label.configure(text="The original target is unavailable." if target_id else "")
+            self.target_label.configure(text="The original target is unavailable."
+                                        if proposal and proposal.get("target_id") else "")
             self.existing.pack_forget()
 
     def _accept(self, *, unfiled=False):
         proposal = self._proposal()
         if proposal:
-            edits = {key: value for key, value in self.form.values().items() if value != proposal[key]}
+            edits = {key: value for key, value in self.form.values().items() if value != self.current[1][key]}
             if unfiled:
                 edits["project_id"] = None
             self.change(lambda: self.library.accept(proposal["id"], **edits))

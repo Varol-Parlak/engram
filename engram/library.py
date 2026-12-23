@@ -136,21 +136,26 @@ class Library:
             total += 1
         return total
 
-    def accept(self, proposal_id, **edits):
-        if proposal_id not in self.proposals or not edits.keys() <= FIELDS:
-            raise ValueError("Invalid proposal or edited fields.")
+    def review_defaults(self, proposal_id):
         p = self.proposals[proposal_id]
-        proof = self._evidence(p["revision_id"], p["quote"])
         old = self.items.get(p["target_id"]) or self._target(p)
         fields = {k: p[k] for k in FIELDS}
         if old:
             # Preserve corrections and ignore older state transitions by default.
-            if any(e["written"] > proof["written"] for e in old["evidence"]):
+            if any(e["written"] > p["written"] for e in old["evidence"]):
                 fields = {k: old[k] for k in FIELDS}
             elif p["project_id"] is None:
                 fields["project_id"] = old["project_id"]
             for k in old.get("locked", []):
                 fields[k] = old[k]
+        return old, fields
+
+    def accept(self, proposal_id, **edits):
+        if proposal_id not in self.proposals or not edits.keys() <= FIELDS:
+            raise ValueError("Invalid proposal or edited fields.")
+        p = self.proposals[proposal_id]
+        proof = self._evidence(p["revision_id"], p["quote"])
+        old, fields = self.review_defaults(proposal_id)
         changed = {k: v for k, v in edits.items() if v != fields[k]}
         fields.update(edits)
         self._validate(fields)
