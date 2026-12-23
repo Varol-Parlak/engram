@@ -62,11 +62,23 @@ def run():
             assert len(app.library.items) == 1
             app.rebuild()
             assert list((app.home / "Views" / "Projects").glob("*.md"))
+            snapshot = folder / "before-rename.db"
+            app.store.backup(snapshot)
+            pid = next(iter(app.library.projects))
+            app.library.project("Renamed", project_id=pid)
+            app.changed()
+            with patch("engram.status.filedialog.askopenfilename", return_value=str(snapshot)), \
+                    patch("engram.status.messagebox.askokcancel", return_value=True):
+                app.status._restore()
+            assert app.store.get("roots") == [] and app.store.get("paused")
+            page, = (app.home / "Views" / "Projects").glob("*.md")
+            assert page.read_text(encoding="utf-8").startswith("# Nimbos")
+            assert len(app.library.proposals) == 1 and len(app.library.items) == 1
             assert source.read_text(encoding="utf-8") == text
             assert not app.errors, app.errors
         finally:
             app.close()
-    print("Desktop capture, restart, passage preview, review and Markdown rebuild passed")
+    print("Desktop capture, restart, passage preview, review, Markdown rebuild and restore passed")
 
 
 if __name__ == "__main__":

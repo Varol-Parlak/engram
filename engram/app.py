@@ -380,14 +380,15 @@ class App:
             if generation != self.generation:
                 return
             added, self.problems, self.pending = [], [], 0
+            before = self.store.db.total_changes
             for folder, scan in future.result():
                 added.extend(self.store.reconcile(folder, scan))
                 self.problems.extend(scan.problems)
                 self.pending += scan.pending
+            if self.store.db.total_changes != before:
+                self.find.refresh()
             if self.store.get("roots", []):
                 self.store.set("last_scan", now())
-            if added:
-                self.find.refresh()
             if not windows.on_battery() and not windows.heavy_load():
                 if self.store.get("hints", False):
                     processed = self.library.process(limit=20)

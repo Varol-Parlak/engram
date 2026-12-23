@@ -102,7 +102,9 @@ class Library:
 
     def process(self, *, repeat=False, limit=None):
         """Process revisions in capture order but apply updates in written order."""
-        rows = self.store.db.execute("SELECT * FROM revisions ORDER BY rowid").fetchall()
+        if not repeat and self.store.db.execute("SELECT COUNT(*) FROM revisions").fetchone()[0] == len(self.processed):
+            return 0
+        rows = self.store.db.execute("SELECT * FROM revisions ORDER BY rowid")
         previous, total = {}, 0
         for r in rows:
             rid = r["id"]

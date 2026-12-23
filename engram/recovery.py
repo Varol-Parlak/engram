@@ -3,12 +3,14 @@ from contextlib import closing
 from datetime import datetime, timezone
 from itertools import zip_longest
 import os
+import json
 from pathlib import Path
 import re
 import sqlite3
 from tempfile import TemporaryDirectory
 
 from .store import Store, restore, validate
+from .library import Library
 
 
 def daily_backup(store: Store, folder: Path) -> Path:
@@ -54,6 +56,16 @@ def restore_checked(store: Store, backup: Path) -> None:
         staged = Path(folder) / "restored.db"
         restore(backup, staged)
         with closing(Store(staged)) as recovered:
+            try:
+                for (value,) in recovered.db.execute("SELECT value FROM settings"):
+                    json.loads(value)
+                library = Library(recovered)
+                for item in [*library.items.values(), *library.proposals.values()]:
+                    library._validate(item)
+                    for proof in item.get("evidence", [item]):
+                        library._evidence(proof["revision_id"], proof["quote"])
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                raise ValueError("The backup contains invalid settings, changes or evidence.") from exc
             for key, value in {"roots": [], "paused": True, "startup": False,
                                "views": None, "hints": False}.items():
                 recovered.set(key, value)
