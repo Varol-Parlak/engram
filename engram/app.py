@@ -186,6 +186,7 @@ class App:
         ttk.Button(self.status.actions, text="Reprocess…", command=self.reprocess).pack(side="left")
         ttk.Button(self.status.actions, text="Rebuild views", command=self.rebuild).pack(side="left", padx=5)
         ttk.Button(self.status.actions, text="Export…", command=self.export).pack(side="left")
+        ttk.Button(self.status.actions, text="Import Gemini…", command=self.import_chat).pack(side="left", padx=5)
         ttk.Button(self.find.actions, text="Purge source…", command=self.purge_selected).pack(side="right", padx=6)
         self.cleanup = None
         if shell:
@@ -238,6 +239,26 @@ class App:
                 messagebox.showerror("Export failed", str(exc))
             else:
                 messagebox.showinfo("Export complete", str(result))
+
+    def import_chat(self):
+        from .gemini import import_gemini
+        chosen = filedialog.askopenfilename(title="Choose a local Gemini JSON export",
+                                            filetypes=[("JSON files", "*.json")])
+        if not chosen:
+            return
+        try:
+            result = import_gemini(self.store, Path(chosen))
+        except (OSError, ValueError, sqlite3.Error):
+            messagebox.showerror("Import failed", "Could not read this JSON export. Check the file and format.")
+            return
+        self.refresh()
+        self.scan_now()
+        title = "Partial import" if result["failures"] or result["skipped"] else "Gemini import"
+        messagebox.showinfo(title, f"Added {result['added']}  ·  Already seen {result['duplicates']}\n"
+                            f"Skipped {result['skipped']}  ·  Failed {result['failures']}\n"
+                            f"Known dates  {result['earliest'] or 'Unknown'} to {result['latest'] or 'Unknown'}\n"
+                            f"Uncertain dates  {result['uncertain']}\n\n"
+                            "This covers only recognized entries in the selected file.")
 
     def purge_selected(self):
         row = self.find.selected()
