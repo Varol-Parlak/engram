@@ -19,7 +19,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from unittest.mock import patch
 
-from engram import intelligence, local_model, questions
+from engram import intelligence, local_model, model_settings, questions
 from engram.conversations import import_conversations
 from engram.library import Library
 from engram.search import fold
@@ -323,7 +323,7 @@ def run(*, live=False):
             if not stats["total"] or stats["indexed"] != stats["total"]:
                 raise local_model.ModelError(f"Incomplete synthetic vector index: {stats}")
             report["index"] = dict(stats, seconds=round(perf_counter() - started, 3),
-                                   embedding_model=local_model.EMBED_MODEL, answer_model=local_model.CHAT_MODEL)
+                                   embedding_model=local_model.EMBED_MODEL, answer_model=model_settings.DEFAULT.model)
             report["offline_live_cases"] = _report([row for case, row in zip(CASES, offline) if case.live])
             report["live"] = _report([_run_case(database, case, revisions, live=True) for case in CASES if case.live])
         return report

@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from engram import local_model
+from engram import local_model, model_settings
 
 
 CEDAR = {"id": "cedar", "name": "Cedar", "aliases": ["Studio"]}
@@ -18,6 +18,9 @@ def chat_response(*rows):
 
 
 class LocalModelTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(local_model, "chat_capabilities", return_value=["completion"]))
+
     def test_embeddings_use_explicit_task_prefixes(self):
         with patch.object(local_model, "_post", return_value={"embeddings": [[1, 0.5]]}) as post:
             self.assertEqual(local_model.embed(["Cedar"], query=True), [[1.0, 0.5]])
@@ -78,7 +81,7 @@ class LocalModelTests(unittest.TestCase):
         ])
         endpoint, payload = post.call_args.args
         self.assertEqual(endpoint, "/api/chat")
-        self.assertEqual(payload["model"], local_model.CHAT_MODEL)
+        self.assertEqual(payload["model"], model_settings.DEFAULT.model)
         self.assertFalse(payload["stream"])
         self.assertEqual(json.loads(payload["messages"][1]["content"])["passages"], [tentative, decided])
 

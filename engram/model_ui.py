@@ -3,8 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import tkinter as tk
 from tkinter import ttk
 
-from . import model_settings
-from .local_model import ModelError
+from . import local_model, model_settings
 
 
 class ModelControls(ttk.Frame):
@@ -12,59 +11,56 @@ class ModelControls(ttk.Frame):
         super().__init__(parent)
         self.app = app
         self.pool = ThreadPoolExecutor(max_workers=1)
-        self.pending = []
-        self.timer = None
+        self.pending = {}
         self.dialog = None
         self.status = tk.StringVar(self)
         self.warning = tk.StringVar(self)
         ttk.Button(self, text="Model settings…", command=self.open).pack(side="right")
         ttk.Label(self, textvariable=self.status, wraplength=640, justify="left",
                   style="Muted.TLabel").pack(side="left", fill="x", expand=True, padx=(0, 10))
-        self.refresh()
+        self.check()
 
-    def _background(self, callback, task, *args):
-        self.pending.append((self.pool.submit(task, *args), callback))
-        if self.timer is None:
-            self.timer = self.after(100, self._poll)
+    def submit(self, task, callback, *args):
+        self.pending[self.pool.submit(task, *args)] = callback
 
-    def _poll(self):
-        self.timer = None
-        pending, self.pending = self.pending, []
-        for future, callback in pending:
-            if future.done():
-                try:
-                    value = future.result()
-                except ModelError:
-                    value = None
-                callback(value)
-            else:
-                self.pending.append((future, callback))
-        if self.pending and self.timer is None:
-            self.timer = self.after(100, self._poll)
+    def poll(self):
+        for future in tuple(self.pending):
+            if not future.done():
+                continue
+            callback = self.pending.pop(future)
+            try:
+                value = future.result()
+            except local_model.ModelError:
+                value = None
+            callback(value)
 
-    def refresh(self):
-        model = model_settings.Settings.from_store(self.app.store).model
-        self.warning.set("")
-        if self.app.jobs.enabled:
-            self.status.set(f"{model} · Checking Ollama placement…")
-            self.check(model)
-        else:
-            self.status.set(f"{model} · Local AI is disabled")
+    def selected_model(self):
+        return model_settings.Settings.from_store(self.app.store).model
 
-    def check(self, model, callback=None, *, after_inference=False):
+    def check(self, model=None, *, after_inference=False, on_cpu=None):
+        enabled = self.app.jobs.enabled
+        if model is None:
+            model = self.selected_model()
+            self.warning.set("")
+            message = "Checking Ollama placement…" if enabled else "Local AI is disabled"
+            self.status.set(f"{model} · {message}")
+        if not enabled:
+            return
+
         def show(value):
-            status = value or f"{model} · Ollama status unavailable"
-            uses_cpu = "CPU" in status.removeprefix(f"{model} · ")
-            current = model == model_settings.Settings.from_store(self.app.store).model
+            status, uses_cpu = value or (f"{model} · Ollama status unavailable", False)
+            current = model == self.selected_model()
             if current:
                 self.status.set(status)
             if current or after_inference:
                 self.warning.set(f"{model} · CPU fallback" if uses_cpu else "")
-            if callback:
-                callback(status, uses_cpu)
+            dialog = self.dialog
+            if dialog and dialog.winfo_exists() and model == dialog.model.get():
+                dialog.placement.set(status + ("\nGeneration may be slower." if uses_cpu else ""))
+            if uses_cpu and on_cpu:
+                on_cpu()
 
-        if self.app.jobs.enabled:
-            self._background(show, model_settings.model_status, model)
+        self.submit(local_model.model_status, show, model)
 
     def open(self):
         if self.dialog and self.dialog.winfo_exists():
@@ -72,11 +68,11 @@ class ModelControls(ttk.Frame):
             self.dialog.focus_set()
             return
         self.dialog = _ModelSettings(self)
+        self.dialog.refresh()
 
     def close(self):
-        if self.timer:
-            self.after_cancel(self.timer)
         self.pool.shutdown(wait=False, cancel_futures=True)
+        self.pending.clear()
 
 
 class _ModelSettings(tk.Toplevel):
@@ -109,10 +105,9 @@ class _ModelSettings(tk.Toplevel):
         self.chooser.bind("<<ComboboxSelected>>", self.check)
         self.refresh_button = ttk.Button(body, text="Refresh", command=self.refresh)
         self.refresh_button.grid(row=0, column=2, padx=(8, 0))
-        ttk.Label(body, textvariable=self.catalog, style="Muted.TLabel").grid(
-            row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
-        ttk.Label(body, textvariable=self.placement, style="Muted.TLabel", wraplength=450,
-                  justify="left").grid(row=2, column=0, columnspan=3, sticky="w", pady=(2, 12))
+        for row, feedback in enumerate((self.catalog, self.placement), 1):
+            ttk.Label(body, textvariable=feedback, style="Muted.TLabel", wraplength=450,
+                      justify="left").grid(row=row, column=0, columnspan=3, sticky="w", pady=3)
 
         fields = (("Context (tokens)", self.num_ctx), ("Batch size", self.num_batch),
                   ("Temperature", self.temperature))
@@ -127,26 +122,24 @@ class _ModelSettings(tk.Toplevel):
         buttons.grid(row=8, column=0, columnspan=3, sticky="e", pady=(10, 0))
         ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right")
         ttk.Button(buttons, text="Save", style="Accent.TButton", command=self.save).pack(side="right", padx=6)
-        self.refresh()
         self.chooser.focus_set()
 
     def refresh(self):
-        self.check()
-        if self.controls.app.jobs.enabled:
-            self.refresh_button.state(["disabled"])
-            self.catalog.set("Looking for installed Ollama models…")
-            self.controls._background(self._show_models, model_settings.installed_models)
-        else:
+        self.refresh_button.state(["disabled"])
+        if not self.controls.app.jobs.enabled:
             self.catalog.set("Local AI is disabled")
+            return
+        self.catalog.set("Looking for installed Ollama models…")
+        self.check()
+        self.controls.submit(local_model.installed_models, self._show_models)
 
     def _show_models(self, models):
         if not self.winfo_exists():
             return
         self.refresh_button.state(["!disabled"])
         current = self.model.get()
-        names = sorted(set(models or ()), key=str.casefold)
-        self.models = names if models is not None else None
-        self.chooser.configure(values=names if current in names else [current, *names])
+        self.models = models
+        self.chooser.configure(values=models if current in (models or ()) else [current, *(models or ())])
         self._catalog_status()
 
     def _catalog_status(self):
@@ -160,18 +153,11 @@ class _ModelSettings(tk.Toplevel):
             self.catalog.set("")
 
     def check(self, _event=None):
-        if not self.controls.app.jobs.enabled:
-            return
-        if _event is not None:
+        if not self.refresh_button.instate(["disabled"]):
             self._catalog_status()
         model = self.model.get()
         self.placement.set(f"{model} · Checking Ollama placement…")
-
-        def show(status, uses_cpu):
-            if self.winfo_exists() and model == self.model.get():
-                self.placement.set(status + ("\nGeneration may be slower." if uses_cpu else ""))
-
-        self.controls.check(model, show)
+        self.controls.check(model)
 
     def save(self):
         try:
@@ -188,5 +174,5 @@ class _ModelSettings(tk.Toplevel):
             return
         settings.save(self.controls.app.store)
         self.controls.app.jobs.model_changed()
-        self.controls.refresh()
+        self.controls.check()
         self.destroy()

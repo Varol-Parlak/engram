@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from time import monotonic, sleep
 import tkinter as tk
 from unittest.mock import patch
@@ -145,8 +146,23 @@ def exercise(app, suggestion):
     app.show_ask()
     app.ask.query.set("What command palette did we consider for Cedar?")
     claim = dict(text="We considered adding a command palette.", quote="add a command palette", source=1)
-    with patch("engram.questions.answer_model.answer", return_value=[claim]) as answer:
-        app.ask.send.invoke()
+    answering, release = Event(), Event()
+
+    def respond(*_args, **_kwargs):
+        answering.set()
+        assert release.wait(10), "The question worker was not released"
+        return [claim]
+
+    with patch("engram.questions.answer_model.answer", side_effect=respond) as answer:
+        try:
+            app.ask.send.invoke()
+            wait_for(app, answering.is_set, "question generation")
+            app.model_controls.open()
+            dialog = app.model_controls.dialog
+            wait_for(app, lambda: "VRAM" in dialog.placement.get(), "placement during generation")
+            dialog.destroy()
+        finally:
+            release.set()
         wait_for(app, lambda: f"{SETTINGS.model} is using CPU" in app.ask.status.get(), "question CPU warning")
     assert app.ask.history[-1][1] == claim["text"]
     assert answer.call_args.kwargs["settings"] == SETTINGS
@@ -172,16 +188,16 @@ def run():
                 patch("engram.windows.heavy_load", return_value=False), \
                 patch.object(local_model, "embed", side_effect=embed), \
                 patch.object(local_model, "suggest") as suggestion, \
-                patch.object(model_settings, "installed_models", return_value=[SETTINGS.model, model_settings.DEFAULT.model]), \
-                patch.object(model_settings, "model_status") as model_status, \
+                patch.object(local_model, "installed_models", return_value=[SETTINGS.model, model_settings.DEFAULT.model]), \
+                patch.object(local_model, "model_status") as model_status, \
                 patch("engram.app.filedialog.askopenfilename", return_value=str(source)) as picker, \
                 patch("engram.app.messagebox.showinfo") as info, \
                 patch("engram.app.messagebox.showwarning") as warning, \
                 patch("engram.app.messagebox.showerror") as error:
             def placement(model):
                 if model == SETTINGS.model and suggestion.called:
-                    return f"{model} · 80% GPU · CPU fallback · 5.0 GiB VRAM · 4096 ctx"
-                return f"{model} · 100% GPU · 6.1 GiB VRAM · 8192 ctx"
+                    return f"{model} · 80% GPU · CPU fallback · 5.0 GiB VRAM · 4096 ctx", True
+                return f"{model} · 100% GPU · 6.1 GiB VRAM · 8192 ctx", False
 
             model_status.side_effect = placement
             root = tk.Tk()

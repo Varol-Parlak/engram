@@ -5,7 +5,6 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from . import local_model
-from .model_settings import DEFAULT
 from .search import fold, score
 from .vectors import VectorIndex, CHUNK_SIZE
 
@@ -146,10 +145,6 @@ def search_results(library, query, source="", since="", until="", project=None, 
         # vaguely related vector. Reward agreement without burying literal hits.
         weights[ident] = weights.get(ident, 0) + 0.40 * similarity / (3 + rank)
     return [ranked[key] for key in sorted(weights, key=weights.get, reverse=True)[:limit]]
-
-
-def suggest_record(body, projects, settings=DEFAULT):
-    return local_model.suggest(body, projects, settings)
 
 
 def index_home(home):

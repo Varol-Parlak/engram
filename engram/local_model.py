@@ -1,4 +1,4 @@
-"""Review-only suggestions and embeddings from an already running local Ollama."""
+"""Local Ollama transport, embeddings and review suggestions."""
 
 import http.client
 import json
@@ -13,7 +13,6 @@ from .interpret import (
 
 
 EMBED_MODEL = "nomic-embed-text:latest"
-CHAT_MODEL = model_settings.DEFAULT.model
 _HOST = "127.0.0.1"
 _PORT = 11434
 _MAX_REQUEST = 512 * 1024
@@ -25,7 +24,6 @@ _STATES = {
     "idea": ("suggested",),
     "note": ("mentioned",),
 }
-_FIELDS = {"title", "kind", "state", "quote", "project_id"}
 _TENTATIVE_EXTRAS = re.compile(
     r"\b(?:(?:i|we) should|i(?:'d| would) consider|maybe we can|isterim|isteriz)\b"
 )
@@ -86,20 +84,44 @@ def _request(method, endpoint, body, timeout):
     return _json_object(raw)
 
 
-def _get(endpoint):
-    return _request("GET", endpoint, None, 5)
+def _model_rows(endpoint):
+    rows = _request("GET", endpoint, None, 5).get("models")
+    if not isinstance(rows, list):
+        raise ModelError("Invalid Ollama model list.")
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def installed_models():
+    """List local completion models only, skipping remote aliases and encoders."""
+    available = set()
+    for row in _model_rows("/api/tags"):
+        name = row.get("name")
+        if not model_settings.local_name(name) or row.get("remote_model") or row.get("remote_host"):
+            continue
+        try:
+            chat_capabilities(name, timeout=5)
+        except ModelError:
+            continue
+        available.add(name)
+    return sorted(available, key=str.casefold)
+
+
+def model_status(model) -> tuple[str, bool]:
+    """Report actual Ollama VRAM allocation. Never round a partial fit up to 100%."""
+    for row in _model_rows("/api/ps"):
+        if row.get("name") != model:
+            continue
+        total, vram = row.get("size"), row.get("size_vram")
+        if type(total) is not int or total <= 0 or type(vram) is not int or not 0 <= vram <= total:
+            return f"{model} · Loaded · GPU placement unknown", False
+        placement = "100% GPU" if vram == total else f"{100 * vram // total}% GPU · CPU fallback"
+        ctx = row.get("context_length")
+        context = f" · {ctx} ctx" if type(ctx) is int and ctx > 0 else ""
+        return f"{model} · {placement} · {vram / 2**30:.2f} GiB VRAM{context}", vram < total
+    return f"{model} · Idle / not loaded", False
 
 
 def _post(endpoint: str, payload: dict, *, timeout: int) -> dict:
-    if endpoint == "/api/chat":
-        # Preferences can outlive a local tag. Never send evidence to a remote alias.
-        info = _post("/api/show", {"model": payload["model"]}, timeout=10)
-        capabilities = info.get("capabilities") or []
-        if (info.get("remote_model") or info.get("remote_host")
-                or "completion" not in capabilities):
-            raise ModelUnavailable("Choose an installed local chat model.")
-        if payload.get("think") and "thinking" not in capabilities:
-            payload = dict(payload, think=False)
     try:
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except (TypeError, ValueError):
@@ -107,6 +129,42 @@ def _post(endpoint: str, payload: dict, *, timeout: int) -> dict:
     if len(body) > _MAX_REQUEST:
         raise ModelError("Local model input exceeds the size limit.")
     return _request("POST", endpoint, body, timeout)
+
+
+def chat_capabilities(model, timeout=10):
+    """Check the current tag before sending evidence, even for saved preferences."""
+    info = _post("/api/show", {"model": model}, timeout=timeout)
+    capabilities = info.get("capabilities") or []
+    if info.get("remote_model") or info.get("remote_host") or "completion" not in capabilities:
+        raise ModelUnavailable("Choose an installed local chat model.")
+    return capabilities
+
+
+def chat(settings, system, content, predict, *, schema=None, think=False, timeout=120, **options):
+    """Run one local request. An optional draft may be unavailable or incomplete."""
+    capabilities = chat_capabilities(settings.model)
+    if think and "thinking" not in capabilities:
+        return ""
+    payload = dict(model=settings.model, stream=False, think=think,
+                   messages=[dict(role="system", content=system), dict(role="user", content=content)],
+                   options={**settings.options(predict), **options})
+    if schema is not None:
+        payload["format"] = schema
+    response = _post("/api/chat", payload, timeout=timeout)
+    message = response.get("message")
+    if (response.get("done") is not True or response.get("done_reason") == "length"
+            or not isinstance(message, dict) or not isinstance(message.get("content"), str)):
+        if think:
+            return ""
+        raise ModelError("Local model returned an incomplete response.")
+    return _json_object(message["content"]) if schema is not None else message["content"].strip()
+
+
+def list_schema(name, properties, limit):
+    item = {"type": "object", "required": list(properties),
+            "additionalProperties": False, "properties": properties}
+    return {"type": "object", "required": [name], "additionalProperties": False,
+            "properties": {name: {"type": "array", "maxItems": limit, "items": item}}}
 
 
 def _json_object(raw: str | bytes) -> dict:
@@ -171,30 +229,19 @@ def _project_aliases(projects: list[dict]) -> dict[str, set[str]]:
     return aliases
 
 
-def _format() -> dict:
-    return {
-        "type": "object",
-        "required": ["proposals"],
-        "additionalProperties": False,
-        "properties": {
-            "proposals": {
-                "type": "array",
-                "maxItems": _MAX_PROPOSALS,
-                "items": {
-                    "type": "object",
-                    "required": ["title", "kind", "state", "quote", "project_id"],
-                    "additionalProperties": False,
-                    "properties": {
-                        "title": {"type": "string"},
-                        "kind": {"enum": list(_STATES)},
-                        "state": {"enum": [state for states in _STATES.values() for state in states]},
-                        "quote": {"type": "string"},
-                        "project_id": {"type": ["string", "null"]},
-                    },
-                },
-            },
-        },
-    }
+def _named_projects(aliases, text):
+    return {pid for alias, ids in aliases.items()
+            if re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", text) for pid in ids}
+
+
+_PROPOSAL_FIELDS = {
+    "title": {"type": "string"},
+    "kind": {"enum": list(_STATES)},
+    "state": {"enum": [state for states in _STATES.values() for state in states]},
+    "quote": {"type": "string"},
+    "project_id": {"type": ["string", "null"]},
+}
+_PROPOSAL_SCHEMA = list_schema("proposals", _PROPOSAL_FIELDS, _MAX_PROPOSALS)
 
 
 def suggest(text: str, projects: list[dict], settings=model_settings.DEFAULT) -> list[dict]:
@@ -207,9 +254,7 @@ def suggest(text: str, projects: list[dict], settings=model_settings.DEFAULT) ->
     # Only send explicitly named projects. Check aliases against the full catalog
     # even when many projects share the name of a single destination.
     aliases = _project_aliases(projects)
-    body = "\n".join(passages.values())
-    named = {pid for alias, ids in aliases.items()
-             if re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", body) for pid in ids}
+    named = _named_projects(aliases, "\n".join(passages.values()))
     catalog = [{key: project[key] for key in ("id", "name", "aliases")}
                for project in projects if project["id"] in named]
     predict = min(1600, settings.num_ctx // 3)
@@ -234,29 +279,14 @@ def suggest(text: str, projects: list[dict], settings=model_settings.DEFAULT) ->
 
 def _suggest_group(passages, catalog, aliases, settings, predict):
     content = json.dumps({"passages": list(passages), "projects": catalog}, ensure_ascii=False)
-    response = _post("/api/chat", {
-        "model": settings.model,
-        "think": False,
-        "messages": [
-            {"role": "system", "content": _SYSTEM},
-            {"role": "user", "content": content},
-        ],
-        "stream": False,
-        "format": _format(),
-        "options": settings.options(predict),
-    }, timeout=120)
-    message = response.get("message")
-    if (response.get("done") is not True or response.get("done_reason") == "length"
-            or not isinstance(message, dict) or not isinstance(message.get("content"), str)):
-        raise ModelError("Local model returned an incomplete suggestion response.")
-    candidates = _json_object(message["content"]).get("proposals")
+    candidates = chat(settings, _SYSTEM, content, predict, schema=_PROPOSAL_SCHEMA).get("proposals")
     if not isinstance(candidates, list) or len(candidates) > _MAX_PROPOSALS:
         raise ModelError("Local model returned an invalid proposal list.")
 
     allowed_ids = {project["id"] for project in catalog}
     accepted = {}
     for candidate in candidates:
-        if not isinstance(candidate, dict) or candidate.keys() != _FIELDS:
+        if not isinstance(candidate, dict) or candidate.keys() != _PROPOSAL_FIELDS.keys():
             continue
         quote, title, kind, state, project_id = (candidate[key] for key in (
             "quote", "title", "kind", "state", "project_id",
@@ -272,9 +302,7 @@ def _suggest_group(passages, catalog, aliases, settings, predict):
             kind, state = "idea", "suggested"
         elif visible.endswith("?"):
             continue
-        destinations = {project for alias, ids in aliases.items()
-                        if re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", visible) for project in ids}
-        if destinations != {project_id}:
+        if _named_projects(aliases, visible) != {project_id}:
             project_id = None
         accepted[quote] = {"title": title.strip(), "kind": kind, "state": state,
                            "quote": quote, "project_id": project_id}

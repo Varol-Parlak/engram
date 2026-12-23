@@ -48,10 +48,10 @@ class ModelSettingsTests(unittest.TestCase):
         rows[-1]["remote_host"] = "remote"
         info = [{"capabilities": ["completion", "tools"]}, {"capabilities": ["embedding"]},
                 {"capabilities": ["completion"], "remote_model": "remote"}]
-        with patch.object(local_model, "_get", return_value={"models": rows}) as get, \
+        with patch.object(local_model, "_request", return_value={"models": rows}) as get, \
                 patch.object(local_model, "_post", side_effect=info) as post:
-            self.assertEqual(models.installed_models(), ["local:1"])
-        get.assert_called_once_with("/api/tags")
+            self.assertEqual(local_model.installed_models(), ["local:1"])
+        get.assert_called_once_with("GET", "/api/tags", None, 5)
         self.assertEqual(post.call_count, 3)
 
     def test_replaced_remote_alias_never_receives_evidence(self):
@@ -65,17 +65,21 @@ class ModelSettingsTests(unittest.TestCase):
 
     def test_status_detects_even_small_cpu_fallback(self):
         row = dict(name="local", size=2**30, context_length=8192)
-        with patch.object(local_model, "_get", return_value={"models": [row]}):
-            self.assertIn("Idle", models.model_status("other"))
-            self.assertIn("unknown", models.model_status("local"))
+        with patch.object(local_model, "_request", return_value={"models": [row]}):
+            self.assertEqual(local_model.model_status("other"), ("other · Idle / not loaded", False))
+            self.assertEqual(local_model.model_status("local"), ("local · Loaded · GPU placement unknown", False))
             row["size_vram"] = row["size"] - 1
-            self.assertIn("CPU", models.model_status("local"))
-            self.assertNotIn("100%", models.model_status("local"))
+            status, uses_cpu = local_model.model_status("local")
+            self.assertTrue(uses_cpu)
+            self.assertNotIn("100%", status)
             row["size_vram"] += 1
-            self.assertIn("100% GPU · 1.00 GiB VRAM · 8192 ctx", models.model_status("local"))
+            status, uses_cpu = local_model.model_status("local")
+            self.assertFalse(uses_cpu)
+            self.assertIn("100% GPU · 1.00 GiB VRAM · 8192 ctx", status)
 
     def test_review_splits_at_passage_boundaries_and_never_thinks(self):
         settings = models.Settings(num_ctx=4096, num_batch=64, temperature=0.2, think=True)
+        self.enterContext(patch.object(local_model, "chat_capabilities", return_value=["completion"]))
         lines = [f"Maybe add a different size slider for project {i}." for i in range(310)]
         with patch.object(local_model, "_post", return_value={
                 "done": True, "message": {"content": '{"proposals":[]}'}}) as post:

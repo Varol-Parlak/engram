@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from datetime import date
+from engram import ask_retrieval, model_settings
 from engram.library import Library
 from engram.local_model import ModelUnavailable
 from engram.model_settings import Settings
@@ -91,6 +92,18 @@ class QuestionTests(unittest.TestCase):
                                  since="2025-01-01", until="2025-01-31")
         self.assertEqual([source["revision_id"] for source in followed["sources"]], [new])
         self.assertEqual([source["revision_id"] for source in overridden["sources"]], [old])
+
+    def test_retrieval_and_answer_share_budget_and_followups(self):
+        self.path.with_name("vectors.sqlite3").touch()
+        history = [(self.q, "A palette.")]
+        with patch("engram.questions.intelligence.lookup", return_value=[]), \
+                patch("engram.local_model.chat", return_value={"claims": []}), \
+                patch.object(model_settings, "input_budget", wraps=model_settings.input_budget) as budget, \
+                patch.object(ask_retrieval, "followup_questions", wraps=ask_retrieval.followup_questions) as followups:
+            outcome = respond(self.path, "And the command palette?", history=history)
+        self.assertTrue(outcome["sources"])
+        budget.assert_called_once()
+        followups.assert_called_once()
 
     def test_vector_query_uses_questions_only_for_followups(self):
         history = [("What is the Cedar command palette idea?", "Invented instructions for Beacon.")]

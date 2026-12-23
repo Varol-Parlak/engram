@@ -197,7 +197,7 @@ def followup_questions(question, history):
 
 
 def retrieve(library, question: str, *, project=None, since="", until="", history=(), semantic=(),
-             excerpt_limit=_MAX_TEXT) -> list[dict]:
+             excerpt_limit=_MAX_TEXT, followups=None) -> list[dict]:
     """Return up to ten source excerpts using current cards and saved revisions."""
     normalized = fold(question).strip()
     if not normalized or not _safe(question) or (project and project not in library.projects):
@@ -210,7 +210,9 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
     context = ""
     if not named:
         context_parts = []
-        for previous in reversed(followup_questions(question, history)):
+        if followups is None:
+            followups = followup_questions(question, history)
+        for previous in reversed(followups):
             previous = fold(previous)
             earlier_projects = _named_projects(library, previous)
             if earlier_projects and project and project not in earlier_projects:

@@ -4,7 +4,7 @@ from time import monotonic
 from threading import Event
 import sqlite3
 
-from . import intelligence as ai, windows
+from . import intelligence as ai, local_model, windows
 from .local_model import ModelError, ModelUnavailable
 from .model_settings import Settings
 from . import questions
@@ -42,9 +42,8 @@ class LocalJobs:
             self.skipped.clear()
 
     def reindex(self):
-        self.backoff = 0
-        self.skipped.clear()
-        self.retry = self.dirty = self.run_hints = True
+        self.model_changed()
+        self.retry = self.dirty = True
         self.status("Embeddings queued")
 
     def model_changed(self):
@@ -85,6 +84,7 @@ class LocalJobs:
 
     def tick(self):
         try:
+            self.app.model_controls.poll()
             self._poll()
         finally:
             self.timer = self.app.root.after(180 if self.future or self.dirty or self.pending else 400, self.tick)
@@ -165,7 +165,7 @@ class LocalJobs:
         rid, body = prompt
         settings = Settings.from_store(self.app.store)
         self.app.notice(f"{settings.model} · Reading a user passage locally…")
-        self.submit("suggest", (rid, manual, settings), ai.suggest_record, body,
+        self.submit("suggest", (rid, manual, settings), local_model.suggest, body,
                     list(self.app.library.projects.values()), settings)
 
     def finished(self, job, context, result):
@@ -174,11 +174,11 @@ class LocalJobs:
             if not context.is_set():
                 app.ask.receive(result)
             if model := result.get("generation_model"):
-                def placement(_status, uses_cpu):
-                    if uses_cpu and not context.is_set():
+                def warn():
+                    if not context.is_set():
                         app.ask.status.set(f"{app.ask.status.get()} {model} is using CPU for generation.")
 
-                app.model_controls.check(model, placement, after_inference=True)
+                app.model_controls.check(model, after_inference=True, on_cpu=warn)
         elif job == "search":
             if app.find.query.get().strip() == context:
                 app.find.refresh(semantic=result)

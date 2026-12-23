@@ -322,14 +322,14 @@ class App:
         self.find.entry.focus_force()
         self.find.entry.selection_range(0, "end")
 
-    def refresh_browser(self, event=None):
+    def refresh_browser(self):
         if self.book.select() == str(self.browser):
             self.browser.refresh()
 
     def on_tab_changed(self, _event):
         self.refresh_browser()
         if self.book.select() == str(self.status):
-            self.model_controls.refresh()
+            self.model_controls.check()
 
     def refresh(self):
         self.find.refresh()
@@ -601,7 +601,7 @@ class App:
         self.hints.set(self.store.get("hints", False))
         self.model_hints.set(self.read_model_hints())
         self.jobs.invalidate(reset=True)
-        self.model_controls.refresh()
+        self.model_controls.check()
         self.scanners = {}
         self.problems, self.pending = [], 0
         self.refresh()

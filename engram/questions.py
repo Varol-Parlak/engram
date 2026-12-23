@@ -41,10 +41,10 @@ def result(error="", sources=None, claims=None, generation_model=None):
     return data
 
 
-def _semantic_hits(path, question, history, settings, cancelled):
+def _semantic_hits(path, question, followups, settings, cancelled):
     # Nomic has a shorter context than the chat model. Keep the latest request
     # and its topic in the search query without clipping the actual question.
-    query = "\n".join((question, *ask_retrieval.followup_questions(question, history)))
+    query = "\n".join((question, *followups))
     while model_settings.estimate_tokens(query) > _NOMIC_QUERY_BUDGET:
         query = answer_model._clip_history(query, len(query) * 3 // 4)
     hits = intelligence.lookup(path, query)
@@ -96,14 +96,14 @@ def respond(database, question, project=None, since="", until="", history=(), ca
     with closing(Store.reader(database)) as store:
         settings = model_settings.Settings.from_store(store)
         try:
-            excerpt_limit = answer_model.passage_window(question, settings)
+            plan = answer_model.prepare(question, history, settings)
         except answer_model.ContextLimit:
             return result(_CONTEXT_ERROR)
         path = database.parent / "vectors.sqlite3"
         hits = []
         if path.is_file():
             try:
-                hits = _semantic_hits(path, question, history, settings, cancelled)
+                hits = _semantic_hits(path, question, plan.followups, settings, cancelled)
             except (sqlite3.Error, ModelError, OSError):
                 pass  # Lexical search remains available without the sidecar.
         if cancelled and cancelled.is_set():
@@ -113,13 +113,13 @@ def respond(database, question, project=None, since="", until="", history=(), ca
         if project and project not in library.projects:
             return result("The selected project is no longer available.")
         sources = ask_retrieval.retrieve(library, question, project=project, since=since, until=until,
-                                         history=history, semantic=hits, excerpt_limit=excerpt_limit)
+                                         followups=plan.followups, semantic=hits, excerpt_limit=max(900, plan.room // 3))
     if not sources:
         return result("No matching evidence found. Try a different question or widen the filters.")
     if cancelled and cancelled.is_set():
         return result()
     try:
-        claims = answer_model.answer(question, sources, history, settings=settings)
+        claims = answer_model.answer(question, sources, history, settings=settings, plan=plan)
     except answer_model.ContextLimit:
         return result(f"{_CONTEXT_ERROR} Matching passages are below.", sources, generation_model=settings.model)
     except ModelError:

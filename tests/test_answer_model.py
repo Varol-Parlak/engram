@@ -14,10 +14,14 @@ def chat_response(*claims):
 
 
 class AnswerModelTests(unittest.TestCase):
+    def setUp(self):
+        self.capabilities = self.enterContext(patch.object(local_model, "chat_capabilities",
+                                                          return_value=["completion", "thinking"]))
+
     def test_thinking_draft_is_not_evidence_and_reasoning_stays_private(self):
         draft = {"done": True, "message": {"thinking": "private reasoning", "content": "It took two days."}}
         invented = dict(source=1, text="It took two days.", quote="It took two days.")
-        real = dict(source=1, text="It took {value}.", quote="The trip lasted three days.", value="three days")
+        real = dict(source=1, text="It took three days.", quote="The trip lasted three days.")
         with patch.object(local_model, "_post", side_effect=[draft, chat_response(invented, real)]) as post:
             answer = answer_model.answer("How long was the trip?", [source(real["quote"])], [],
                                          model_settings.Settings(think=True))
@@ -40,7 +44,7 @@ class AnswerModelTests(unittest.TestCase):
     def test_thinking_exhaustion_retries_once_without_exposing_partial_claims(self):
         claim = dict(source=1, text="The route ends at the pier.", quote="the pier")
         partial = dict(chat_response(dict(claim, text="Unfinished")), done_reason="length")
-        with patch.object(local_model, "_post", side_effect=[partial, chat_response(claim)]) as post:
+        with patch.object(local_model, "_post", side_effect=[partial, chat_response(dict(claim, value="the pier"))]) as post:
             answer = answer_model.answer("Where does the route end?", [source("It ends at the pier.")],
                                          [], model_settings.Settings(think=True))
         self.assertEqual(answer, [claim])
@@ -50,6 +54,23 @@ class AnswerModelTests(unittest.TestCase):
         self.assertNotIn("format", first)
         self.assertNotIn("draft", json.loads(second["messages"][1]["content"]))
         self.assertLessEqual(second["options"]["num_predict"], first["options"]["num_predict"])
+
+    def test_unsupported_thinking_uses_one_normal_chat_and_requires_value(self):
+        self.capabilities.return_value = ["completion"]
+        missing = dict(source=1, text="A different answer", quote="blue")
+        valid = dict(source=1, text="You picked {value}.", quote="blue", value="blue")
+        with patch.object(local_model, "_post", return_value=chat_response(missing, valid)) as post:
+            answer = answer_model.answer("What color?", [source("We chose blue.")], [],
+                                         model_settings.Settings(model="basic:1b", think=True))
+        post.assert_called_once()
+        self.assertFalse(post.call_args.args[1]["think"])
+        self.assertIn("value", post.call_args.args[1]["format"]["properties"]["claims"]["items"]["required"])
+        self.assertEqual(answer, [dict(source=1, text="You picked blue.", quote="blue")])
+
+    def test_routine_claim_missing_value_is_rejected_even_with_exact_quote(self):
+        missing = dict(source=1, text="Unverified.", quote="blue")
+        with patch.object(local_model, "_post", return_value=chat_response(missing)):
+            self.assertEqual(answer_model.answer("What color?", [source("We chose blue.")], []), [])
 
     def test_search_translation_never_thinks_or_uses_history(self):
         with patch.object(local_model, "_post", return_value={
@@ -69,7 +90,7 @@ class AnswerModelTests(unittest.TestCase):
                    source("Arama sekmesini korumaya karar verdim.")]
         claim = {"text": "Arama sekmesini korumaya karar verdiniz.", "source": 2,
                  "quote": "Arama sekmesini korumaya karar verdim."}
-        with patch.object(local_model, "_post", return_value=chat_response(claim)) as post:
+        with patch.object(local_model, "_post", return_value=chat_response(dict(claim, value="Arama sekmesini"))) as post:
             self.assertEqual(answer_model.answer("Hangi kararı aldım?", sources, [("Which project?", "Orchid")]),
                              [claim])
         endpoint, payload = post.call_args.args
@@ -88,22 +109,23 @@ class AnswerModelTests(unittest.TestCase):
     def test_rejects_missing_fields_invalid_indices_and_inexact_quotes(self):
         sources = [source("Include the CSV importer."), source("Maybe add the calendar.", "assistant")]
         claim = {"text": "Include the CSV importer.", "source": 1, "quote": "the CSV importer"}
-        invalid = [dict(claim, source=index) for index in (0, 3, True, "1", 1.0)]
+        valid = dict(claim, value=claim["quote"])
+        invalid = [dict(valid, source=index) for index in (0, 3, True, "1", 1.0)]
         invalid.extend([
-            dict(claim, quote="The CSV importer"), dict(claim, quote=""), dict(claim, quote=" "),
-            dict(claim, quote="."),
-            dict(claim, quote="Maybe add the calendar."), dict(claim, text="Include the importer [3]."),
-            dict(claim, citation=3), {"text": "Add a calendar."},
+            dict(valid, quote="The CSV importer"), dict(valid, quote=""), dict(valid, quote=" "),
+            dict(valid, quote="."),
+            dict(valid, quote="Maybe add the calendar."), dict(valid, text="Include the importer [3]."),
+            dict(valid, citation=3), {"text": "Add a calendar."},
         ])
         for batch in (invalid[:6], invalid[6:]):
-            with patch.object(local_model, "_post", return_value=chat_response(claim, *batch)):
+            with patch.object(local_model, "_post", return_value=chat_response(valid, *batch)):
                 self.assertEqual(answer_model.answer("What should we include?", sources, []), [claim])
 
     def test_duplicate_claims_use_the_first_verified_citation(self):
         sources = [source("Keep the Cedar maps offline."), source("The maps stay offline.")]
         claim = {"text": "You kept the maps offline.", "source": 1, "quote": "Keep the Cedar maps offline."}
         duplicate = {"text": "You  kept the maps offline", "source": 2, "quote": "The maps stay offline."}
-        with patch.object(local_model, "_post", return_value=chat_response(claim, duplicate)):
+        with patch.object(local_model, "_post", return_value=chat_response(dict(claim, value="offline"), dict(duplicate, value="offline"))):
             self.assertEqual(answer_model.answer("What did we keep offline?", sources, []), [claim])
 
     def test_bounds_context_and_validates_against_sent_excerpts(self):
@@ -111,7 +133,7 @@ class AnswerModelTests(unittest.TestCase):
         claim = {"text": "Hidden tail", "source": 2, "quote": "Hidden tail"}
         sources = [source("")] + [source(source_text)] * 15
         settings = model_settings.Settings(num_ctx=2048)
-        with patch.object(local_model, "_post", return_value=chat_response(claim)) as post:
+        with patch.object(local_model, "_post", return_value=chat_response(dict(claim, value="Hidden tail"))) as post:
             self.assertEqual(answer_model.answer("What happened?", sources, [], settings=settings), [])
         payload = post.call_args.args[1]
         system, content = (message["content"] for message in payload["messages"])
