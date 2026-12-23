@@ -8,11 +8,12 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from . import intelligence, policy, windows, views
+from . import intelligence, policy, windows, views, memory
 from .catalog import import_projects
 from .conversations import import_conversations
 from .jobs import LocalJobs
 from .ask_ui import Ask
+from .memory_ui import Memory
 from .threads import thread_label, show_thread
 from .library import Library
 from .purge import purge
@@ -229,6 +230,9 @@ class App:
         self.jobs = LocalJobs(self, enabled=shell if local_ai is None else local_ai)
         self.ask = Ask(self.book, self)
         self.book.insert(1, self.ask, text="Ask Engram")
+        self.memory = Memory(self.book, self)
+        self.book.insert(self.status, self.memory, text="Connections")
+        self.memory_epoch = 0
         ai_bar = ttk.Frame(self.status)
         ai_bar.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(9, 0))
         self.ai_status = ttk.Label(ai_bar, text="Nomic · Waiting for local index", style="Muted.TLabel")
@@ -272,6 +276,7 @@ class App:
     def refresh(self):
         self.find.refresh()
         self.ask.refresh()
+        self.memory.refresh()
         self.status.refresh()
         self.review.refresh()
         self.projects.refresh()
@@ -296,6 +301,34 @@ class App:
         self.book.select(self.ask)
         self.ask.entry.focus_set()
         return "break"
+
+    def invalidate_memory(self):
+        self.memory_epoch += 1
+        self.memory.invalidate()
+
+    def scan_memory(self):
+        self.memory.begin_scan()
+        self.memory_epoch += 1
+        self.finish_memory(self.pool.submit(memory.analyze, self.store.path), self.memory_epoch)
+
+    def finish_memory(self, future, epoch):
+        if epoch != self.memory_epoch:
+            return
+        if not future.done():
+            self.root.after(120, self.finish_memory, future, epoch)
+            return
+        try:
+            self.memory.receive(future.result())
+        except (sqlite3.Error, ValueError, OSError):
+            self.memory.receive([], "Could not read the library. Try again after indexing.")
+
+    def dismiss_finding(self, finding):
+        memory.hide(self.library, finding)
+
+    def combine_finding(self, finding):
+        key = memory.combine(self.library, finding)
+        self.changed()
+        self.open_project(None, key)
 
     def open_citation(self, source, quote):
         rid = source.get("revision_id")
@@ -405,6 +438,7 @@ class App:
         self.import_button.config(state="normal", text="Import AI conversations")
         self.store.index = None
         self.jobs.invalidate()
+        self.invalidate_memory()
         self.refresh()
         self.scan_now()
         try:
@@ -469,6 +503,7 @@ class App:
         text.config(state="disabled")
 
     def changed(self):
+        self.invalidate_memory()
         self.jobs.invalidate()
         self.refresh()
         try:
@@ -487,6 +522,7 @@ class App:
 
     def reset(self):
         self.generation += 1
+        self.invalidate_memory()
         self.ask.clear()
         self.library.rebuild()
         self.hints.set(self.store.get("hints", False))
@@ -532,6 +568,7 @@ class App:
             if self.store.db.total_changes != before:
                 self.find.refresh()
             if added:
+                self.invalidate_memory()
                 self.jobs.invalidate()
             if self.store.get("roots", []):
                 self.store.set("last_scan", now())

@@ -82,8 +82,36 @@ class PatternTests(unittest.TestCase):
         self.assert_pattern(
             None,
             fact("Ocean temperature forecast", key="a"),
-            fact("Quarterly expense audit", key="b", project="two"),
+            fact("Quarterly expense audit", key="b"),
             similarity=0.98,
+        )
+
+    def test_strong_embeddings_can_connect_distinct_terms_across_projects(self):
+        left = fact("Vehicle voltage monitoring", key="a", kind="note", state="mentioned")
+        right = fact("Automotive battery telemetry", key="b", project="two", kind="note", state="mentioned")
+        self.assert_pattern(None, left, right, similarity=0.88)
+        self.assert_pattern("connection", left, right, similarity=0.93)
+        self.assert_pattern(
+            None,
+            fact("Project update: review the next task", key="a"),
+            fact("Automotive battery telemetry", key="b", project="two"),
+            similarity=0.96,
+        )
+
+    def test_negation_on_another_clause_does_not_reverse_a_decision(self):
+        self.assert_pattern(
+            None,
+            fact("Decision: Add encrypted backups, but do not change the file format.",
+                 key="a", kind="decision", state="decided"),
+            fact("Decision: Add encrypted backups.",
+                 key="b", kind="decision", state="decided"),
+        )
+
+    def test_negated_urgency_is_low_priority(self):
+        self.assert_pattern(
+            "priority",
+            fact("Backup notifications are urgent.", key="a", kind="task", state="open"),
+            fact("Yedekleme bildirimleri acil değil.", key="b", kind="task", state="open"),
         )
 
     def test_repeats_require_two_items_and_completion_is_not_a_priority_change(self):
