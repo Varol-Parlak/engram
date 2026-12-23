@@ -52,16 +52,19 @@ class InterpretationTests(unittest.TestCase):
         text = (
             "Maybe I will add voice commands to Nimbos.\n"
             "I might postpone voice commands for Nimbos.\n"
+            "I will probably add voice commands to Nimbos.\n"
+            "Could we add voice commands to Nimbos?\n"
             "Assistant: We decided to add voice commands to Nimbos.\n"
             "> I added voice commands to Nimbos.\n"
             "The assistant suggested we add voice commands to Nimbos.\n"
             '"I added voice commands to Nimbos."\n'
             "Did we decide to add voice commands to Nimbos?\n"
             "If I will add voice commands to Nimbos, the input needs work.\n"
+            "I will not add voice commands to Nimbos.\n"
             "I haven't added voice commands to Nimbos."
         )
         self.assertEqual([result["state"] for result in propose(text, [NIMBOS])],
-                         ["suggested", "suggested"])
+                         ["suggested"] * 4)
 
     def test_distinguishes_mention_task_decision_and_completion(self):
         text = (
@@ -76,5 +79,8 @@ class InterpretationTests(unittest.TestCase):
         ])
 
     def test_ignores_unrelated_material_and_code_examples(self):
-        text = "# Grocery list\n- Milk\n- Eggs\n- Tomatoes\n\n```md\nWe added voice commands to Nimbos.\n```"
+        text = (
+            "# Grocery list\n- Milk\n- [ ] Eggs\n- [x] Tomatoes\n\n"
+            "```md\nWe added voice commands to Nimbos.\n```"
+        )
         self.assertEqual(propose(text, [NIMBOS]), [])

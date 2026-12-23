@@ -14,7 +14,7 @@ _QUOTED = re.compile(
     r'''"[^"]*"|“[^”]*”|«[^»]*»|(?<!\w)['‘’][^'‘’]*['‘’]|`[^`]*`'''
 )
 _ATTRIBUTED = re.compile(
-    r"\b(?:assistant|ai|chatgpt|gemini|asistan)\s+(?:said|suggested|recommended|onermis|onerdi|dedi)\b"
+    r"\b(?:assistant|ai|chatgpt|gemini|asistan)\s+(?:said|wrote|suggested|recommended|onermis|onerdi|dedi)\b"
 )
 _TENTATIVE = re.compile(
     r"\b(?:maybe|perhaps|possibly|probably|what if|could we|we could|i could|should we|"
@@ -25,7 +25,7 @@ _TENTATIVE = re.compile(
 _CONDITIONAL = re.compile(r"\b(?:if|unless|eger|sartiyla)\b")
 _NEGATIVE = re.compile(
     r"\b(?:never|cannot|can't|won't|don't|didn't|haven't|shouldn't|no need to|"
-    r"decided not to|istemiyorum|yapmayacagim|yapmadim|ertelemeyelim)\b"
+    r"will not|decided not to|istemiyorum|yapmayacagim|eklemeyecegim|yapmadim|ertelemeyelim)\b"
 )
 _POSTPONED = re.compile(
     r"\b(?:postpone(?:d)?|defer(?:red)?|put .+ off|shelv(?:e|ed)|leave .+ for later|"
@@ -85,7 +85,7 @@ def _passages(text: str):
 def _classification(text: str, has_topic: bool) -> tuple[str, str] | None:
     if _NEGATIVE.search(text):
         return None
-    if has_topic and _TENTATIVE.search(text) or not text.endswith("?") and _TENTATIVE.search(text):
+    if _TENTATIVE.search(text) and (has_topic or not text.endswith("?")):
         return "idea", "suggested"
     if text.endswith("?") or _CONDITIONAL.search(text):
         return None
