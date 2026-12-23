@@ -300,4 +300,3 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
         if len(selected) == 10:
             break
     return selected
-

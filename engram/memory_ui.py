@@ -241,4 +241,3 @@ class Memory(ttk.Frame):
         confirmed = messagebox.askyesno("Combine repeat", prompt, parent=self)
         if confirmed and self._finding() is finding:
             self.app.combine_finding(finding)
-

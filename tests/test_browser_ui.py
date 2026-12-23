@@ -112,5 +112,3 @@ def capture(store, origin, body, *, path=None, speaker="user"):
     path = path or origin
     return store.capture(path, body, root=path, origin=origin, speaker=speaker,
                          written="2025-01-02T03:04:05+00:00", uncertain=False)
-
-
