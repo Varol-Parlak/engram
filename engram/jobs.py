@@ -1,10 +1,12 @@
 """One Ollama job at a time. Submit immutable inputs and update Tk only on its own thread."""
 from concurrent.futures import ThreadPoolExecutor
 from time import monotonic
+from threading import Event
 import sqlite3
 
 from . import intelligence as ai, windows
 from .local_model import ModelError, ModelUnavailable
+from . import questions
 
 
 class LocalJobs:
@@ -20,12 +22,15 @@ class LocalJobs:
         self.backoff = 0
         self.run_hints = True
         self.skipped = set()
+        self.question_request = None
+        self.cancelled = Event()
         if enabled:
             self.timer = app.root.after(200, self.tick)
 
     def invalidate(self, *, reset=False):
         self.dirty = self.run_hints = True
         if reset:
+            self.cancel_question()
             self.epoch += 1
             self.request = self.query = None
             self.skipped.clear()
@@ -47,6 +52,22 @@ class LocalJobs:
         self.request = prompt
         self.app.notice("Llama 3.1 · Suggestion queued for review")
 
+    def cancel_question(self):
+        self.cancelled.set()
+        self.question_request = None
+
+    def question(self, question, project=None, since="", until="", history=()):
+        self.cancel_question()
+        self.cancelled = Event()
+        self.question_request = (self.app.store.path, question, project, since, until, list(history), self.cancelled)
+        if not self.enabled:
+            self.app.root.after_idle(self._offline_question)
+
+    def _offline_question(self):
+        if self.question_request:
+            self.question_request = None
+            self.app.ask.receive(questions.result("Local AI is disabled in this test session."))
+
     def submit(self, job, context, fn, *args):
         self.work = job, context, self.epoch
         self.future = self.pool.submit(fn, *args)
@@ -67,6 +88,10 @@ class LocalJobs:
                 try:
                     self.finished(job, context, future.result())
                 except (ModelError, ValueError, OSError, sqlite3.Error) as exc:
+                    if job == "question":
+                        if not context.is_set():
+                            self.app.ask.receive(questions.result("The local library could not answer this question."))
+                        return
                     if job == "suggest" and not isinstance(exc, ModelUnavailable):
                         self.skipped.add(context[0])
                         self.status(f"Llama · {len(self.skipped)} messages need retry")
@@ -81,6 +106,10 @@ class LocalJobs:
                     self.status("Local AI unavailable · Check Ollama or retry")
         app = self.app
         if app.importing:
+            return
+        if self.question_request:
+            args, self.question_request = self.question_request, None
+            self.submit("question", self.cancelled, questions.respond, *args)
             return
         if self.query is not None:
             q, self.query = self.query, None
@@ -119,7 +148,10 @@ class LocalJobs:
 
     def finished(self, job, context, result):
         app = self.app
-        if job == "search":
+        if job == "question":
+            if not context.is_set():
+                app.ask.receive(result)
+        elif job == "search":
             if app.find.query.get().strip() == context:
                 app.find.refresh(semantic=result)
         elif job == "index":
@@ -140,6 +172,7 @@ class LocalJobs:
             app.notice(f"Llama 3.1 · {count} new suggestions awaiting review")
 
     def close(self):
+        self.cancel_question()
         if self.timer:
             self.app.root.after_cancel(self.timer)
         self.pool.shutdown(wait=False, cancel_futures=True)

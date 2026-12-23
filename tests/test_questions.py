@@ -1,0 +1,62 @@
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+from threading import Event
+import unittest
+from unittest.mock import patch
+
+from engram.local_model import ModelUnavailable
+from datetime import date
+from engram.questions import respond, relative_start
+from engram.store import Store
+
+
+class QuestionTests(unittest.TestCase):
+    def test_relative_months_and_weeks(self):
+        today = date(2024, 8, 31)
+        for question in ("What changed over the past six months?", "Son altı ayda ne değişti?"):
+            self.assertEqual(relative_start(question, today), "2024-02-29")
+        self.assertEqual(relative_start("last 2 weeks", today), "2024-08-17")
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "test.sqlite"
+        with closing(Store(self.path)) as store:
+            self.rid = store.capture("idea.md", "Maybe add a command palette to Cedar.", written="2025-05-17")
+        self.q = "What was the command palette idea for Cedar?"
+
+    def test_read_snapshot_cannot_edit(self):
+        with closing(Store.reader(self.path)) as store:
+            with self.assertRaises(sqlite3.OperationalError):
+                store.set("roots", ["unauthorized"])
+
+    def test_no_matches_invalid_filter_and_cancellation_do_not_infer(self):
+        event = Event()
+        event.set()
+        with patch("engram.questions.answer_model.answer") as answer:
+            self.assertFalse(respond(self.path, self.q, cancelled=event)["claims"])
+            for options in (dict(project="missing"), dict(since="2026-01-01"),
+                            dict(until="2025-02-31"), dict(since="2025-05-01", until="2025-04-01")):
+                result = respond(self.path, self.q, **options)
+                self.assertTrue(result["error"])
+                self.assertFalse(result["sources"])
+            answer.assert_not_called()
+
+    def test_no_model_still_shows_original_evidence(self):
+        with patch("engram.questions.answer_model.answer", side_effect=ModelUnavailable("unavailable")):
+            result = respond(self.path, self.q)
+        self.assertEqual(result["sources"][0]["revision_id"], self.rid)
+        self.assertTrue(result["error"])
+        self.assertFalse(result["claims"])
+
+    def test_cited_answer_does_not_create_its_own_evidence(self):
+        claim = dict(text="The user considered a command palette.", source=1, quote="command palette")
+        with patch("engram.questions.answer_model.answer", return_value=[claim]) as model:
+            result = respond(self.path, self.q, history=[("What about Cedar?", "A project.")])
+        self.assertEqual(result["claims"], [claim])
+        self.assertIn(claim["quote"], result["sources"][0]["text"])
+        self.assertEqual(len(model.call_args.args[2]), 1)
+        with closing(Store.reader(self.path)) as store:
+            self.assertEqual(len(store.revisions()), 1)
+            self.assertEqual(store.db.execute("SELECT COUNT(*) FROM events").fetchone()[0], 0)

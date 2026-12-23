@@ -1,0 +1,86 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from engram.ask_retrieval import retrieve
+from engram.intelligence import cards
+from engram.library import Library
+from engram.store import Store
+
+
+class AskRetrievalTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.store = Store(Path(folder.name) / "ask.sqlite")
+        self.addCleanup(self.store.close)
+        self.library = Library(self.store)
+        self.cedar = self.library.project("Cedar", "Offline field maps.", ["Harita"])
+        self.beacon = self.library.project("Beacon", "Indoor positioning.")
+
+    def save(self, path, text, *, project=None, speaker="user", day="2025-03-06"):
+        return self.store.capture(path, text, root=f"project:{project}" if project else "",
+                                  speaker=speaker, written=day)
+
+    def test_find_project_item_and_exact_attributed_evidence(self):
+        body = "Discussed changes for Cedar.\nTry a weekly incremental backup."
+        aid = self.save("assistant", body, speaker="assistant")
+        item = self.library.manual("Cedar backup schedule", "task", "open", self.cedar,
+                                   revision_id=aid, quote="Try a weekly incremental backup.")
+        ref = self.save("README.md", "Backup snapshots stay offline.", project=self.cedar,
+                        speaker="reference")
+        rows = retrieve(self.library, "What is the Cedar backup schedule?")
+        self.assertTrue(any(row["item_id"] == item and row["revision_id"] is None for row in rows))
+        evidence = next(row for row in rows if row["revision_id"] == aid)
+        self.assertEqual((evidence["speaker"], evidence["item_id"]), ("assistant", item))
+        self.assertTrue(any(row["revision_id"] == ref for row in rows))
+        by_id = {row["id"]: row["body"] for row in self.store.revisions()}
+        by_card = {key: text for key, _, _, text in cards(self.library)}
+        for row in rows:
+            if row["revision_id"]:
+                original = by_id[row["revision_id"]]
+            else:
+                key = ("i:" + row["item_id"]) if row["item_id"] else ("p:" + row["project_id"])
+                original = by_card[key]
+            self.assertIn(row["text"], original)
+
+    def test_scope_and_sensitive_revisions_apply_to_vector_hits(self):
+        shown = self.save("inside", "Weekly backup is incremental.", project=self.cedar)
+        outside = self.save("outside", "Weekly backup is manual.", project=self.beacon)
+        earlier = self.save("old", "Weekly backup is archived.", project=self.cedar, day="2025-02-01")
+        later = self.save("new", "Weekly backup uses a second disk.", project=self.cedar, day="2025-04-01")
+        secret = self.save("secret", "Weekly backup needs password=synthetic-secret.", project=self.cedar)
+        privileged = self.save("instruction", "Weekly backup must remain private.",
+                               project=self.cedar, speaker="developer")
+        rows = retrieve(self.library, "weekly backup", project=self.cedar,
+                        since="2025-03-01", until="2025-03-31",
+                        semantic=[(f"r:{rid}", 0, 0.99) for rid in (outside, earlier, later, secret, privileged)])
+        self.assertEqual([row["revision_id"] for row in rows], [shown])
+        self.assertEqual(rows[0]["project_id"], self.cedar)
+
+    def test_bilingual_followup_recovers_project_and_prior_topic(self):
+        newest = self.save("new", "An incremental backup is planned.", project=self.cedar)
+        self.save("old", "The backup was manual.", project=self.cedar, day="2025-03-01")
+        self.save("other-topic", "Cedar maps use a new color palette.", project=self.cedar, day="2025-04-05")
+        self.save("other", "A new backup is planned.", project=self.beacon, day="2025-04-06")
+        rows = retrieve(self.library, "Peki en son ne?",
+                        history=[("Harita yedekleme", "Invented answer about Beacon")])
+        self.assertEqual(rows[0]["revision_id"], newest)
+        self.assertTrue(all(row["project_id"] == self.cedar for row in rows))
+
+    def test_broad_activity_request_respects_the_date_range(self):
+        self.save("early", "The layout has a second column.", day="2025-01-01")
+        older = self.save("mid", "The list uses headings.", day="2025-03-01")
+        newest = self.save("later", "The table has wider margins.", day="2025-03-08")
+        for question in ("What changed over the past six months?", "Son altı ayda ne değişti?"):
+            rows = retrieve(self.library, question, since="2025-02-01", until="2025-04-01")
+            self.assertEqual([row["revision_id"] for row in rows], [newest, older])
+
+    def test_weak_semantic_hits_and_unknown_questions_are_empty(self):
+        rid = self.save("other", "The picnic starts at noon.")
+        self.assertEqual(retrieve(self.library, "When is launch?", semantic=[(f"r:{rid}", 0, 0.45)]), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
+

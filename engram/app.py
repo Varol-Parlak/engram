@@ -12,6 +12,7 @@ from . import intelligence, policy, windows, views
 from .catalog import import_projects
 from .conversations import import_conversations
 from .jobs import LocalJobs
+from .ask_ui import Ask
 from .threads import thread_label, show_thread
 from .library import Library
 from .purge import purge
@@ -226,6 +227,8 @@ class App:
         self.purge_button = ttk.Button(self.find.actions, text="Purge source…", command=self.purge_selected)
         self.purge_button.pack(side="right", padx=6)
         self.jobs = LocalJobs(self, enabled=shell if local_ai is None else local_ai)
+        self.ask = Ask(self.book, self)
+        self.book.insert(1, self.ask, text="Ask Engram")
         ai_bar = ttk.Frame(self.status)
         ai_bar.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(9, 0))
         self.ai_status = ttk.Label(ai_bar, text="Nomic · Waiting for local index", style="Muted.TLabel")
@@ -242,6 +245,7 @@ class App:
                 self.notice("Tray unavailable. Closing the window will exit Engram.")
         root.protocol("WM_DELETE_WINDOW", root.withdraw if self.cleanup else self.close)
         root.bind("<Control-l>", lambda e: self.show())
+        root.bind("<Control-k>", lambda e: self.show_ask())
         root.bind("<Escape>", lambda e: root.withdraw() if self.cleanup else None)
         root.report_callback_exception = self.on_error
         self.refresh()
@@ -267,6 +271,7 @@ class App:
 
     def refresh(self):
         self.find.refresh()
+        self.ask.refresh()
         self.status.refresh()
         self.review.refresh()
         self.projects.refresh()
@@ -285,14 +290,41 @@ class App:
         if not row.get("card"):
             self.projects.manual(row)
             return
+        self.open_project(row["project_id"], row["id"][2:] if row["id"].startswith("i:") else None)
+
+    def show_ask(self):
+        self.book.select(self.ask)
+        self.ask.entry.focus_set()
+        return "break"
+
+    def open_citation(self, source, quote):
+        rid = source.get("revision_id")
+        if rid:
+            try:
+                self.evidence(rid, quote)
+            except ValueError:
+                self.notice("This source is no longer available.")
+            return
+        self.open_project(source.get("project_id"), source.get("item_id"))
+
+    def open_project(self, pid, item_id=None):
+        if item_id:
+            item = self.library.items.get(item_id)
+            if not item:
+                self.notice("This item is no longer available.")
+                return
+            pid = item["project_id"]
+        if pid and pid not in self.library.projects:
+            self.notice("This project is no longer available.")
+            return
         self.book.select(self.projects)
-        key = row["project_id"] or "unfiled:"
+        key = pid or "unfiled:"
         self.projects.projects.selection_set(key)
         self.projects.projects.see(key)
         self.projects._show_project()
-        if row["id"].startswith("i:"):
-            self.projects.items.selection_set(row["id"][2:])
-            self.projects.items.see(row["id"][2:])
+        if item_id:
+            self.projects.items.selection_set(item_id)
+            self.projects.items.see(item_id)
 
     def index_projects(self):
         chosen = filedialog.askdirectory(title="Choose a parent folder of projects")
@@ -455,6 +487,7 @@ class App:
 
     def reset(self):
         self.generation += 1
+        self.ask.clear()
         self.library.rebuild()
         self.hints.set(self.store.get("hints", False))
         self.llama.set(self.store.get("llama", True))
