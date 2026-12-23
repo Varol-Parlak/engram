@@ -14,6 +14,37 @@ def chat_response(*claims):
 
 
 class AnswerModelTests(unittest.TestCase):
+    def test_answer_value_is_copied_from_its_own_verified_quote(self):
+        quote = "We chose River Inn for the retreat."
+        claim = dict(source=1, text="Buluşma yeri {value}.", value="River Inn", quote=quote)
+        invalid = [dict(claim, value="River House"), dict(claim, value=""),
+                   dict(claim, text="Buluşma yeri başka bir otel."), dict(claim, value=["River Inn"])]
+        with patch.object(local_model, "_post", return_value=chat_response(*invalid, claim)):
+            self.assertEqual(answer_model.answer("Nerede buluşacağız?", [source(quote)], []),
+                             [dict(source=1, text="Buluşma yeri River Inn.", quote=quote)])
+
+    def test_thinking_exhaustion_retries_once_without_exposing_partial_claims(self):
+        claim = dict(source=1, text="The route ends at the pier.", quote="the pier")
+        partial = dict(chat_response(dict(claim, text="Unfinished")), done_reason="length")
+        with patch.object(local_model, "_post", side_effect=[partial, chat_response(claim)]) as post:
+            answer = answer_model.answer("Where does the route end?", [source("It ends at the pier.")],
+                                         [], model_settings.Settings(think=True))
+        self.assertEqual(answer, [claim])
+        first, second = (call.args[1] for call in post.call_args_list)
+        self.assertTrue(first["think"])
+        self.assertFalse(second["think"])
+        self.assertEqual(first["messages"], second["messages"])
+        self.assertLessEqual(second["options"]["num_predict"], first["options"]["num_predict"])
+
+    def test_search_translation_never_thinks_or_uses_history(self):
+        with patch.object(local_model, "_post", return_value={
+                "done": True, "message": {"content": '{"query":"Hangi liman?"}'}}) as post:
+            query = answer_model.translated_query("Which port?", model_settings.Settings(think=True))
+        self.assertEqual(query, "Hangi liman?")
+        request = post.call_args.args[1]
+        self.assertFalse(request["think"])
+        self.assertEqual(json.loads(request["messages"][1]["content"]), {"question": "Which port?"})
+
     def test_prompt_language_uses_the_current_question(self):
         self.assertIn("English", answer_model._language_hint("Which roof material was chosen for Çağrı?"))
         self.assertIn("Türkçe", answer_model._language_hint("Cedar icin hangi malzemeyi sectim?"))

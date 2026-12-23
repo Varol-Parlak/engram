@@ -98,6 +98,19 @@ class AskRetrievalTests(unittest.TestCase):
         self.assertIn(qualification + "\n" + sentence, excerpt)
         self.assertIn(excerpt, body)
 
+    def test_relevant_paragraph_does_not_pick_up_unrelated_neighbors(self):
+        answer = "The planned review takes place in the upstairs gallery."
+        body = "Move the boxes.\n\n" * 60 + answer + "\n\n" + "Leave the chairs.\n\n" * 60
+        rid = self.save("gallery", body)
+        rows = retrieve(self.library, "Where is the planned review?", excerpt_limit=5000)
+        self.assertEqual(next(row["text"] for row in rows if row["revision_id"] == rid), answer)
+
+    def test_turkish_future_participle_outranks_completed_trial(self):
+        self.save("trial", "Hamur kaç dakika dinlendi?", day="2025-03-03")
+        planned = self.save("plan", "Hamurun dinleneceği süre otuz dakika.", day="2025-03-02")
+        rows = retrieve(self.library, "Hamur kaç dakika dinlenecek?")
+        self.assertEqual(rows[0]["revision_id"], planned)
+
     def test_broad_activity_request_respects_the_date_range(self):
         self.save("early", "The layout has a second column.", day="2025-01-01")
         older = self.save("mid", "The list uses headings.", day="2025-03-01")

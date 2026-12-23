@@ -105,6 +105,29 @@ class QuestionTests(unittest.TestCase):
             self.assertIn("Cedar command palette", query)
             self.assertNotIn("Beacon", query)
 
+    def test_weak_vector_match_retries_in_other_language_preserving_scope_and_question(self):
+        with closing(Store(self.path)) as store:
+            correct = store.capture("note", "Etkinlik limanda.", written="2025-03-10")
+            old = store.capture("older", "Etkinlik otelde.", written="2024-10-12")
+        self.path.with_name("vectors.sqlite3").touch()
+        question = "Where is the event?"
+        hits = [[("r:" + correct, 0, .48)], [("r:" + old, 0, .92), ("r:" + correct, 0, .88)]]
+        with patch("engram.questions.intelligence.lookup", side_effect=hits) as lookup, patch(
+                "engram.questions.answer_model.translated_query", return_value="Etkinlik nerede?"), patch(
+                "engram.questions.answer_model.answer", return_value=[]) as answer:
+            result = respond(self.path, question, since="2025-01-01")
+        self.assertEqual([c.args[1] for c in lookup.call_args_list], [question, "Etkinlik nerede?"])
+        self.assertEqual([s["revision_id"] for s in result["sources"]], [correct])
+        self.assertEqual(answer.call_args.args[0], question)
+
+    def test_translation_failure_does_not_discard_original_hits(self):
+        self.path.with_name("vectors.sqlite3").touch()
+        with patch("engram.questions.intelligence.lookup", return_value=[("r:" + self.rid, 0, .64)]), patch(
+                "engram.questions.answer_model.translated_query", side_effect=ModelUnavailable()), patch(
+                "engram.questions.answer_model.answer", return_value=[]):
+            result = respond(self.path, "What was proposed?")
+        self.assertEqual(result["sources"][0]["revision_id"], self.rid)
+
     def test_long_question_and_complete_settings_reach_answer_model(self):
         settings = Settings(model="synthetic:9b", num_ctx=8192, num_batch=64, temperature=0.2)
         with closing(Store(self.path)) as store:

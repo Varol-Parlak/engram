@@ -20,7 +20,7 @@ _FILLER = frozenset("""
     with would you your bir bu da de diye en hakkinda hangi icin ile ilgili kim mi
     misin mu nasil ne neden nerede nedir peki su ve veya zaman son sonuncu sonuncusu
     sonuncuyu sonuncusunu guncel latest recent recently newest last new yeni
-    also any after else then ben bunun bunlar bunlari bunlardan bununla onun onda
+    also any after else kac ben bunun bunlar bunlari bunlardan bununla onun onda
     orada buna ya bana dedim yazdim sordum sonra o ondan onlar
 """.split())
 _RECENT = re.compile(
@@ -53,6 +53,12 @@ _PRIVILEGED = re.compile(
 def _terms(text):
     words = _WORD.findall(fold(text))
     return " ".join(word for word in words if re.split(r"['’]", word, maxsplit=1)[0] not in _FILLER)
+
+
+def _future_forms(text):
+    # Turkish suffixes soften the final k of the future participle to ğ
+    # (e.g. gelecek / geleceği). Preserve this tense signal in Ask ranking.
+    return set(re.findall(r"\b(\w{2,}?(?:acak|ecek|acag|eceg))\w*\b", text))
 
 
 def _question_from(turn):
@@ -94,14 +100,17 @@ def excerpt(text, query, limit=_MAX_TEXT):
 
 def _revision_excerpt(row, passage, limit):
     body = row["body"]
-    if len(body) <= limit:
+    if len(body) <= min(limit, max(_MAX_TEXT, len(passage) + 360)):
         return body
     # Keep nearby qualifiers and attribution around a short matching line.
     start = body.find(passage, row["offset"])
     if start < 0 or len(passage) >= limit:
         return passage
     padding = min(180, (limit - len(passage)) // 2)
-    return body[max(0, start - padding):start + len(passage) + padding]
+    end = start + len(passage)
+    before = body[max(0, start - padding):start].rsplit("\n\n", 1)[-1]
+    after = body[end:end + padding].split("\n\n", 1)[0]
+    return before + passage + after
 
 
 def _safe(text):
@@ -227,16 +236,20 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
     topical_terms = _terms(topic)
     broad = ((recent or has_range or commits) and not query) or bool(focus and not topical_terms)
 
+    future = {word[:-1] for word in _future_forms(current_terms)}
+
     def match(text):
         current = score(current_terms, text) if current_terms else 0
+        if future and any(word[:-1] in future for word in _future_forms(fold(text))):
+            current += 1
         earlier = score(context, text) if context else 0
         return current + (min(1.25, earlier * 0.4) if current_terms else earlier)
 
     semantic = tuple(semantic)
-    vector_matches = {
-        key: similarity for key, _, similarity in semantic if similarity >= 0.56
-    }
     usable_semantic = [hit for hit in semantic if hit[2] >= 0.56]
+    vector_matches = {}
+    for key, _, similarity in usable_semantic:
+        vector_matches[key] = max(similarity, vector_matches.get(key, 0))
     evidence = defaultdict(list)
     for kid, item in library.items.items():
         if project and item["project_id"] != project:

@@ -13,6 +13,7 @@ from .search import fold
 
 
 _CONTEXT_ERROR = "The model context is too small. Shorten the question or increase the context size."
+_NOMIC_QUERY_BUDGET = 1700  # Leave room for the prefix and estimation error in Nomic's 2048 tokens.
 
 
 def relative_start(question, today):
@@ -38,6 +39,32 @@ def result(error="", sources=None, claims=None, generation_model=None):
     if generation_model:
         data["generation_model"] = generation_model
     return data
+
+
+def _semantic_hits(path, question, history, settings, cancelled):
+    # Nomic has a shorter context than the chat model. Keep the latest request
+    # and its topic in the search query without clipping the actual question.
+    query = "\n".join((question, *ask_retrieval.followup_questions(question, history)))
+    while model_settings.estimate_tokens(query) > _NOMIC_QUERY_BUDGET:
+        query = answer_model._clip_history(query, len(query) * 3 // 4)
+    hits = intelligence.lookup(path, query)
+    if (not hits or hits[0][2] >= 0.67 or (cancelled and cancelled.is_set())
+            or not ask_retrieval._safe(question) or ask_retrieval.is_followup(question)):
+        return hits
+    # A weak first match can mean the source is in the other language. Retry
+    # once, keeping all filters, speaker cues and lexical terms in the original.
+    try:
+        translated = answer_model.translated_query(question, settings)
+        if translated and translated != question and not (cancelled and cancelled.is_set()):
+            other = intelligence.lookup(path, translated)
+            best = {}
+            for key, offset, similarity in hits + other:
+                best[key, offset] = max(best.get((key, offset), -1), similarity)
+            return sorted(((key, offset, value) for (key, offset), value in best.items()),
+                          key=lambda hit: hit[2], reverse=True)
+    except (sqlite3.Error, ModelError, OSError):
+        pass
+    return hits
 
 
 def respond(database, question, project=None, since="", until="", history=(), cancelled=None):
@@ -75,9 +102,8 @@ def respond(database, question, project=None, since="", until="", history=(), ca
         path = database.parent / "vectors.sqlite3"
         hits = []
         if path.is_file():
-            query = "\n".join((question, *ask_retrieval.followup_questions(question, history)))
             try:
-                hits = intelligence.lookup(path, query)
+                hits = _semantic_hits(path, question, history, settings, cancelled)
             except (sqlite3.Error, ModelError, OSError):
                 pass  # Lexical search remains available without the sidecar.
         if cancelled and cancelled.is_set():
