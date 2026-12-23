@@ -1,0 +1,85 @@
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from engram import intelligence as ai, policy
+from engram.library import Library
+from engram.purge import purge
+from engram.recovery import restore_checked
+from engram.store import Store
+
+
+class IntelligenceTests(unittest.TestCase):
+    def setUp(self):
+        work = TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.home = Path(work.name)
+        self.store = Store(self.home / "engram.sqlite")
+        self.addCleanup(self.store.close)
+        self.lib = Library(self.store)
+        self.path = ai.vector_path(self.store)
+
+    def test_vector_only_hits_respect_dates_source_project_and_quotes(self):
+        project = self.lib.project("Cedar")
+        rid = self.store.capture("a.md", "A completely unrelated phrase", written="2025-04-03")
+        self.lib.manual("Idea", "idea", "suggested", project, revision_id=rid, quote="unrelated")
+        hits = [("r:" + rid, 2, .82), ("r:missing", 3, .99)]
+        matches = ai.search_results(self.lib, "acoustic", project=project, semantic=hits)
+        self.assertEqual(matches[0]["passage"], "completely unrelated phrase")
+        for options in (dict(source="b.md"), dict(since="2025-05-01"), dict(until="2025-03-05"),
+                        dict(project="missing")):
+            self.assertFalse(ai.search_results(self.lib, "acoustic", semantic=hits, **options))
+        self.assertFalse(ai.search_results(self.lib, '"acoustic"', semantic=hits))
+
+    def test_cards_and_long_document_diversity(self):
+        key = self.lib.project("Processor", "Speech recognition in Turkish")
+        self.store.capture("other", "Turkish notes\n" * 15)
+        rows = ai.search_results(self.lib, "Turkish speech recognition")
+        self.assertEqual(rows[0]["id"], "p:" + key)
+        self.assertFalse(rows[1].get("card"))
+
+    def test_model_output_only_enters_review_and_replay_never_infers(self):
+        quote = "Idea: color palette editor"
+        rid = self.store.capture("user.md", quote)
+        assistant = self.store.capture("bot.md", quote, root="chat", speaker="assistant")
+        sensitive = self.store.capture("secret.md", "password: invented")
+        self.assertIsNone(self.lib.prompt(assistant))
+        self.assertIsNone(self.lib.prompt(sensitive))
+        self.assertEqual(self.lib.prompt(), (rid, quote))
+        suggestion = dict(title="color palette editor", kind="idea", state="suggested",
+                          project_id=None, quote=quote)
+        with self.assertRaises(ValueError):
+            self.lib.queue_local(assistant, [suggestion])
+        with self.assertRaises(ValueError):
+            self.lib.queue_local(rid, [dict(suggestion, quote="fabricated")])
+        self.assertEqual(self.lib.queue_local(rid, [suggestion]), 1)
+        self.assertFalse(self.lib.items)
+        proposal, = self.lib.proposals.values()
+        self.assertIsNone(policy.classify(self.lib, proposal))
+        with patch("engram.local_model.suggest", side_effect=AssertionError):
+            self.assertEqual(Library(self.store).proposals, self.lib.proposals)
+        self.lib.dismiss(proposal["id"])
+        self.assertEqual(self.lib.queue_local(rid, [suggestion]), 0)
+
+    def test_only_changed_user_text_is_proposed(self):
+        first = self.store.capture("one.md", "First.\nSecond.")
+        self.lib.queue_local(first, [])
+        later = self.store.capture("one.md", "First.\nThird.")
+        self.assertEqual(self.lib.prompt(), (later, "Third."))
+
+    @patch("engram.local_model.embed", side_effect=lambda texts: [[0.3, 0.4] for _ in texts])
+    def test_purge_restore_and_reindex(self, embed):
+        self.store.capture("one", "First passage")
+        self.store.backup(self.home / "backup.db")
+        self.store.capture("two", "Second passage")
+        self.assertEqual(ai.synchronize(self.path, ai.snapshot(self.lib))["indexed"], 2)
+        purge(self.lib, self.store.revisions()[0]["source_id"], self.home / "Views")
+        with closing(sqlite3.connect(self.path)) as index:
+            self.assertEqual(index.execute("SELECT COUNT(*) FROM chunks").fetchone()[0], 0)
+        self.assertEqual(ai.synchronize(self.path, ai.snapshot(self.lib))["indexed"], 1)
+        restore_checked(self.store, self.home / "backup.db")
+        with closing(sqlite3.connect(self.path)) as index:
+            self.assertEqual(index.execute("SELECT COUNT(*) FROM chunks").fetchone()[0], 0)

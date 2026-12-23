@@ -63,10 +63,13 @@ def search_results(library, query, source="", since="", until="", project=None, 
     exact = len(query) > 2 and query.startswith('"') and query.endswith('"')
     ranked = {}
     weights = {}
+    occurrences = {}
     for rank, row in enumerate(lexical):
         ident = ("r:" + row["id"], row["offset"])
         ranked[ident] = row
-        weights[ident] = 1.0 / (10 + rank)
+        repeated = occurrences.get(row["id"], 0)
+        weights[ident] = 1.0 / ((3 + rank) * (1 + repeated))
+        occurrences[row["id"]] = repeated + 1
     catalog = {}
     if not since and not until:
         for key, title, pid, body in cards(library):
@@ -81,10 +84,14 @@ def search_results(library, query, source="", since="", until="", project=None, 
             match = fold(query[1:-1]) in fold(body) if exact else score(query, body) > 0
             if match:
                 ranked[key, 0] = card
-                weights[key, 0] = 0.16 if fold(query.strip('"')) in fold(title) else 0.063
+                title_match = fold(query.strip('"')) in fold(title)
+                # A card matching most words should outrank repeated hits for
+                # just one word in a long reference document.
+                coverage = score(query, body, semantic=False) / max(1, score(query, query, semantic=False))
+                weights[key, 0] = 0.5 if title_match else 0.06 + 0.36 * coverage ** 2
     seen = set()
     for rank, (key, offset, similarity) in enumerate(semantic if not exact else ()):
-        if similarity < 0.42 or key in seen:
+        if similarity < 0.45 or key in seen or rank >= 25:
             continue
         seen.add(key)
         if key in catalog:
@@ -110,7 +117,9 @@ def search_results(library, query, source="", since="", until="", project=None, 
         else:
             continue
         ranked.setdefault(ident, row)
-        weights[ident] = weights.get(ident, 0) + 0.94 / (10 + rank)
+        # A generic translated keyword can be much more predictive than a
+        # vaguely related vector. Reward agreement without burying literal hits.
+        weights[ident] = weights.get(ident, 0) + 0.40 * similarity / (3 + rank)
     return [ranked[key] for key in sorted(weights, key=weights.get, reverse=True)[:limit]]
 
 
