@@ -95,33 +95,35 @@ class _ModelSettings(tk.Toplevel):
         self.error = tk.StringVar(self)
         self.models = None
 
-        body = ttk.Frame(self, padding=18)
+        body = ttk.Frame(self, padding=22)
         body.pack(fill="both", expand=True)
         body.columnconfigure(1, weight=1)
-        ttk.Label(body, text="Generation model").grid(row=0, column=0, sticky="w", padx=(0, 14))
+        ttk.Label(body, text="Local model settings", style="Heading.TLabel").grid(
+            row=0, column=0, columnspan=3, sticky="w", pady=(0, 12))
+        ttk.Label(body, text="Generation model").grid(row=1, column=0, sticky="w", padx=(0, 14))
         self.chooser = ttk.Combobox(body, textvariable=self.model, values=[settings.model],
                                     state="readonly", width=25)
-        self.chooser.grid(row=0, column=1, sticky="ew")
+        self.chooser.grid(row=1, column=1, sticky="ew")
         self.chooser.bind("<<ComboboxSelected>>", self.check)
         self.refresh_button = ttk.Button(body, text="Refresh", command=self.refresh)
-        self.refresh_button.grid(row=0, column=2, padx=(8, 0))
-        for row, feedback in enumerate((self.catalog, self.placement), 1):
+        self.refresh_button.grid(row=1, column=2, padx=(8, 0))
+        for row, feedback in enumerate((self.catalog, self.placement), 2):
             ttk.Label(body, textvariable=feedback, style="Muted.TLabel", wraplength=450,
                       justify="left").grid(row=row, column=0, columnspan=3, sticky="w", pady=3)
 
         fields = (("Context (tokens)", self.num_ctx), ("Batch size", self.num_batch),
                   ("Temperature", self.temperature))
-        for row, (label, var) in enumerate(fields, 3):
-            ttk.Label(body, text=label).grid(row=row, column=0, sticky="w", padx=(0, 14), pady=3)
-            ttk.Entry(body, textvariable=var, width=12).grid(row=row, column=1, sticky="w", pady=3)
+        for row, (label, var) in enumerate(fields, 4):
+            ttk.Label(body, text=label).grid(row=row, column=0, sticky="w", padx=(0, 14), pady=4)
+            ttk.Entry(body, textvariable=var, width=12).grid(row=row, column=1, sticky="w", pady=4)
         ttk.Checkbutton(body, text="Enable thinking for questions", variable=self.think).grid(
-            row=6, column=0, columnspan=3, sticky="w", pady=(7, 0))
+            row=7, column=0, columnspan=3, sticky="w", pady=(8, 0))
         ttk.Label(body, textvariable=self.error, wraplength=450, justify="left").grid(
-            row=7, column=0, columnspan=3, sticky="w")
+            row=8, column=0, columnspan=3, sticky="w", pady=(4, 0))
         buttons = ttk.Frame(body)
-        buttons.grid(row=8, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        buttons.grid(row=9, column=0, columnspan=3, sticky="e", pady=(14, 0))
         ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right")
-        ttk.Button(buttons, text="Save", style="Accent.TButton", command=self.save).pack(side="right", padx=6)
+        ttk.Button(buttons, text="Save", style="Accent.TButton", command=self.save).pack(side="right", padx=(0, 6))
         self.chooser.focus_set()
 
     def refresh(self):

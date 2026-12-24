@@ -6,7 +6,6 @@ from pathlib import Path
 import sqlite3
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
-from tkinter.scrolledtext import ScrolledText
 
 from . import appearance, intelligence, policy, windows, views, memory
 from .browser_ui import Browser
@@ -32,52 +31,57 @@ INK = appearance.HEADER
 
 class Find(ttk.Frame):
     def __init__(self, parent, app):
-        super().__init__(parent, padding=(5, 15))
+        super().__init__(parent, padding=(0, 14, 0, 10))
         self.app = app
+        fonts = appearance.resolve_fonts(self)
+        p = appearance.current_palette(self)
         self.query = tk.StringVar()
-        self.entry = ttk.Entry(self, textvariable=self.query, font=("Segoe UI", 15))
+        self.entry = ttk.Entry(self, textvariable=self.query, font=fonts["entry_lg"])
         self.entry.pack(fill="x")
-        filters = ttk.Frame(self)
-        filters.pack(fill="x", pady=9)
+        filters = ttk.Frame(self, padding=(0, 10, 0, 10))
+        filters.pack(fill="x")
         self.source, self.since, self.until = [tk.StringVar() for _ in range(3)]
         for label, var, width in (("Source", self.source, 20), ("From", self.since, 11), ("To", self.until, 11)):
             ttk.Label(filters, text=label, style="Muted.TLabel").pack(side="left", padx=(0, 6))
             ttk.Entry(filters, textvariable=var, width=width).pack(side="left", padx=(0, 12))
-        ttk.Label(filters, text="YYYY-MM-DD", style="Muted.TLabel").pack(side="left")
+        ttk.Label(filters, text="YYYY-MM-DD", style="Mono.TLabel").pack(side="left")
         self.filters = filters
         self.project = ttk.Combobox(filters, state="readonly", width=18)
         self.project.pack(side="right")
         self.project.bind("<<ComboboxSelected>>", self.schedule)
         self.actions = ttk.Frame(self)
-        self.actions.pack(side="bottom", fill="x", pady=(8, 0))
+        self.actions.pack(side="bottom", fill="x", pady=(10, 0))
         self.summary = ttk.Label(self.actions, style="Muted.TLabel")
         self.summary.pack(side="left")
         self.panes = ttk.Panedwindow(self, orient="horizontal")
         self.panes.pack(fill="both", expand=True)
         left = ttk.Frame(self.panes)
-        right = ttk.Frame(self.panes, padding=(14, 0, 0, 0))
+        right = ttk.Frame(self.panes, padding=(12, 0, 0, 0))
         self.panes.add(left, weight=5)
         self.panes.add(right, weight=4)
-        self.list = ttk.Treeview(left, columns=("date", "text"), show="headings", selectmode="browse")
+        table_frame = ttk.Frame(left)
+        table_frame.pack(fill="both", expand=True)
+        self.list = ttk.Treeview(table_frame, columns=("date", "text"), show="headings", selectmode="browse")
         for key, label, width in (("date", "Written", 104), ("text", "Matching passage", 340)):
             self.list.heading(key, text=label, anchor="w")
             self.list.column(key, width=width, stretch=key == "text")
-        bar = ttk.Scrollbar(left, command=self.list.yview)
+        bar = ttk.Scrollbar(table_frame, command=self.list.yview)
         bar.pack(side="right", fill="y")
         self.list.configure(yscrollcommand=bar.set)
         self.list.pack(fill="both", expand=True)
         self.meta = ttk.Label(right, wraplength=380, style="Muted.TLabel")
         self.meta.pack(fill="x", pady=(0, 8))
         privacy = ttk.Frame(right)
-        privacy.pack(side="bottom", fill="x", pady=(6, 0))
+        privacy.pack(side="bottom", fill="x", pady=(8, 0))
         self.forget = ttk.Button(privacy, text="Exclude selection from AI…", command=self._exclude)
         self.forget.pack(side="left")
         self.remember = ttk.Button(privacy, text="Remember again…", command=self._remember)
         self.remember.pack(side="right")
-        self.preview = ScrolledText(right, width=35, height=8, wrap="word", font=("Segoe UI", 11),
-                                    bg="white", fg=INK, relief="flat", padx=14, pady=12, spacing3=6)
+        self.preview = appearance.ScrollableText(right, width=35, height=8, wrap="word",
+                                                 font=fonts["reading_lg"], padx=16, pady=12,
+                                                 spacing2=2, spacing3=6)
         self.preview.pack(fill="both", expand=True)
-        self.preview.tag_configure("match", background="#ffebae")
+        self.preview.tag_configure("match", background=p["match"], foreground=p["match_text"])
         self.pending = None
         self.rows = []
         self.list.bind("<<TreeviewSelect>>", lambda e: self.display(self.selected()))
@@ -217,23 +221,24 @@ class App:
         root.minsize(990, 690)
         self.dark = self.store.get("dark", False)
         appearance.apply(root, self.dark)
-        header = tk.Frame(root, bg=INK, padx=23, pady=10)
+        header = ttk.Frame(root, style="Header.TFrame", padding=(20, 10, 20, 10))
         header.pack(fill="x")
-        tk.Label(header, text="Engram", font=("Segoe UI Semibold", 17), bg=INK, fg="white").pack(side="left")
-        tk.Label(header, text="LOCAL LIBRARY", font=("Segoe UI", 9, "bold"), bg=INK,
-                 fg="#a8cafa").pack(side="left", padx=20)
-        ttk.Button(header, text="Exit", style="Header.TButton", command=self.close).pack(side="right")
+        ttk.Label(header, text="Engram", style="Wordmark.TLabel").pack(side="left")
+        ttk.Label(header, text="LOCAL", style="Badge.TLabel").pack(side="left", padx=(10, 0))
+        ttk.Button(header, text="Exit", style="Ghost.TButton", command=self.close).pack(side="right")
         self.mode = ttk.Button(header, text="Light mode" if self.dark else "Dark mode",
-                               style="Header.TButton", command=self.toggle_mode)
-        self.mode.pack(side="right", padx=6)
-        ttk.Button(header, text="Shortcuts", style="Header.TButton",
-                   command=self.shortcuts).pack(side="right")
-        self.import_button = ttk.Button(header, text="Import AI conversations", style="HeaderAccent.TButton",
+                               style="Ghost.TButton", command=self.toggle_mode)
+        self.mode.pack(side="right", padx=(0, 4))
+        ttk.Button(header, text="Shortcuts", style="Ghost.TButton",
+                   command=self.shortcuts).pack(side="right", padx=(0, 4))
+        self.import_button = ttk.Button(header, text="Import AI conversations", style="Accent.TButton",
                                         command=self.import_chat)
-        self.import_button.pack(side="right", padx=16)
-        bar = ttk.Frame(root, padding=(22, 8))
+        self.import_button.pack(side="right", padx=(0, 12))
+        appearance.divider(root).pack(fill="x")
+        bar = ttk.Frame(root, style="Footer.TFrame", padding=(20, 6))
         bar.pack(side="bottom", fill="x")
-        self.index_progress = ttk.Progressbar(bar, length=110, mode="determinate")
+        appearance.divider(root).pack(side="bottom", fill="x")
+        self.index_progress = ttk.Progressbar(bar, length=96, mode="determinate")
         self.index_progress.pack(side="right", padx=(10, 0))
         self.ai_status = ttk.Label(bar, text="Nomic · Waiting for local index", style="Muted.TLabel")
         self.ai_status.pack(side="right")
@@ -241,7 +246,7 @@ class App:
         self.footer.pack(side="left", fill="x", expand=True, padx=(0, 12))
         self.book = ttk.Notebook(root)
         self.watch = ProjectWatch(self)
-        self.book.pack(fill="both", expand=True, padx=20, pady=(10, 0))
+        self.book.pack(fill="both", expand=True, padx=20, pady=(4, 0))
         self.find = Find(self.book, self)
         self.status = Status(self.book, self)
         self.book.add(self.find, text="Search")
@@ -259,10 +264,10 @@ class App:
         self.ask_button = ttk.Button(self.find.actions, text="Suggest for review",
                                      command=lambda: self.jobs.ask(self.find.selected()["id"]))
         self.ask_button.pack(side="right")
-        ttk.Button(self.status.actions, text="Rebuild views", command=self.rebuild).pack(side="left", padx=5)
-        ttk.Button(self.status.actions, text="Export…", command=self.export).pack(side="left")
-        ttk.Button(self.status.actions, text="Index projects…", command=self.index_projects).pack(side="left", padx=5)
-        ttk.Button(self.status.actions, text="Automation…", command=self.automation).pack(side="left")
+        ttk.Button(self.status.actions, text="Rebuild views", command=self.rebuild).pack(side="left", padx=(4, 0))
+        ttk.Button(self.status.actions, text="Export…", command=self.export).pack(side="left", padx=(4, 0))
+        ttk.Button(self.status.actions, text="Index projects…", command=self.index_projects).pack(side="left", padx=(4, 0))
+        ttk.Button(self.status.actions, text="Automation…", command=self.automation).pack(side="left", padx=(4, 0))
         self.purge_button = ttk.Button(self.find.actions, text="Purge source…", command=self.purge_selected)
         self.purge_button.pack(side="right", padx=6)
         self.jobs = LocalJobs(self, enabled=shell if local_ai is None else local_ai)
@@ -338,20 +343,21 @@ class App:
         window.title("Keyboard shortcuts")
         window.transient(self.root)
         window.bind("<Escape>", lambda _: window.destroy())
-        body = ttk.Frame(window, padding=22)
+        body = ttk.Frame(window, padding=24)
         body.pack(fill="both", expand=True)
         ttk.Label(body, text="Keyboard shortcuts", style="Title.TLabel").grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 14))
         keys = [("Ctrl + Alt + Space", "Quick search from Windows"),
                 ("Ctrl + L", "Search your library"), ("Ctrl + K", "Ask Engram"),
                 ("Ctrl + I", "Import AI conversations"), ("Ctrl + 1 … 8", "Open a tab by position"),
                 ("Ctrl + Tab", "Next tab"), ("Ctrl + Shift + Tab", "Previous tab"),
                 ("Ctrl + Shift + D", "Switch light and dark modes"), ("F1", "Show keyboard shortcuts")]
         for row, (key, label) in enumerate(keys, 1):
-            ttk.Label(body, text=key).grid(row=row, column=0, sticky="w", padx=(0, 30), pady=4)
-            ttk.Label(body, text=label, style="Muted.TLabel").grid(row=row, column=1, sticky="w")
-        close = ttk.Button(body, text="Close", command=window.destroy)
-        close.grid(row=len(keys) + 1, column=1, sticky="e", pady=(14, 0))
+            ttk.Label(body, text=key, style="Keycap.TLabel").grid(row=row, column=0, sticky="w", padx=(0, 20), pady=4)
+            ttk.Label(body, text=label, style="Muted.TLabel").grid(row=row, column=1, sticky="w", pady=4)
+        appearance.divider(body).grid(row=len(keys) + 1, column=0, columnspan=2, sticky="ew", pady=(14, 12))
+        close = ttk.Button(body, text="Close", style="Accent.TButton", command=window.destroy)
+        close.grid(row=len(keys) + 2, column=1, sticky="e")
         close.focus_set()
 
     def show(self):
@@ -379,7 +385,7 @@ class App:
         self.projects.refresh()
         self.refresh_browser()
         self.dashboard.refresh()
-        self.book.tab(self.review, text=f"Review  ({len(self.library.proposals)})")
+        self.book.tab(self.review, text=f"Review ({len(self.library.proposals)})")
 
     def open_result(self):
         row = self.find.selected()
@@ -474,13 +480,13 @@ class App:
         window.title("Selective automation")
         window.transient(self.root)
         window.grab_set()
-        body = ttk.Frame(window, padding=20)
+        body = ttk.Frame(window, padding=24)
         body.pack(fill="both", expand=True)
         ttk.Label(body, text="Automatic changes", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(body, wraplength=490, justify="left", text=(
+        ttk.Label(body, wraplength=490, justify="left", style="Muted.TLabel", text=(
             "Each category needs 100 human reviews with at most two edits or dismissals. "
             "Enabled categories can apply eligible changes during background analysis. Historical passes "
-            "send suggestions to Review. Undo automatic changes in Review → Activity.")).pack(fill="x", pady=12)
+            "send suggestions to Review. Undo automatic changes in Review → Activity.")).pack(fill="x", pady=(6, 14))
         choices = {}
         for action, label in policy.ACTIONS.items():
             info = policy.stats(self.library, action)
@@ -497,7 +503,8 @@ class App:
             window.destroy()
             self.jobs.invalidate()
 
-        ttk.Button(body, text="Save choices", style="Accent.TButton", command=save).pack(anchor="e", pady=(12, 0))
+        appearance.divider(body).pack(fill="x", pady=(16, 12))
+        ttk.Button(body, text="Save choices", style="Accent.TButton", command=save).pack(anchor="e")
 
     def export(self):
         from .export import export_library
@@ -588,13 +595,19 @@ class App:
             raise ValueError("Evidence unavailable.")
         window = tk.Toplevel(self.root)
         window.title("Stored evidence")
-        ttk.Label(window, text=row["origin"], wraplength=640, padding=12).pack(fill="x")
-        text = ScrolledText(window, width=76, height=24, wrap="word", padx=14, pady=12)
+        window.transient(self.root)
+        window.bind("<Escape>", lambda _: window.destroy())
+        body = ttk.Frame(window, padding=18)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="STORED EVIDENCE", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(body, text=row["origin"], style="Mono.TLabel", wraplength=640).pack(anchor="w", pady=(2, 10))
+        p = appearance.current_palette(window)
+        text = appearance.ScrollableText(body, width=76, height=24, wrap="word", padx=16, pady=14)
         text.pack(fill="both", expand=True)
         text.insert("1.0", row["body"])
         start = "1.0 + %d chars" % row["body"].index(quote)
         text.tag_add("quote", start, start + " + %d chars" % len(quote))
-        text.tag_configure("quote", background="#ffebae")
+        text.tag_configure("quote", background=p["match"], foreground=p["match_text"])
         text.see(start)
         text.config(state="disabled")
 

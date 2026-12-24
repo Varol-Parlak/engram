@@ -2,6 +2,7 @@
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from . import appearance
 from .memory import can_combine as _can_combine
 from .organize_ui import _enable, _select, _selected, _show, _table
 
@@ -22,25 +23,31 @@ def _ordered_passages(finding):
     return left, right
 
 
-class _Passage(ttk.LabelFrame):
+class _Passage(ttk.Frame):
     def __init__(self, parent, title, app):
-        super().__init__(parent, text=title, padding=9)
+        super().__init__(parent, style="Card.TFrame", padding=12)
         self.app = app
         self.fact = None
-        self.heading = ttk.Label(self, anchor="w")
+        ttk.Label(self, text=title.upper(), style="CardSection.TLabel", anchor="w").pack(fill="x", pady=(0, 6))
+        self.heading = ttk.Label(self, style="CardHeading.TLabel", anchor="w")
         self.heading.pack(fill="x")
-        self.meta = ttk.Label(self, style="Muted.TLabel", anchor="w")
-        self.meta.pack(fill="x", pady=(2, 6))
+        self.meta = ttk.Label(self, style="CardMuted.TLabel", anchor="w")
+        self.meta.pack(fill="x", pady=(2, 8))
         self.open = ttk.Button(self, text="Open source", command=self._open)
-        self.open.pack(side="bottom", anchor="w", pady=(7, 0))
+        self.open.pack(side="bottom", anchor="w", pady=(8, 0))
         _enable(self.open, False)
 
-        surface = ttk.Frame(self)
+        surface = ttk.Frame(self, style="Panel.TFrame", padding=1)
         surface.pack(fill="both", expand=True)
+        fonts = appearance.resolve_fonts(self)
         self.text = tk.Text(surface, width=18, height=5, wrap="word", state="disabled",
-                            relief="flat", padx=9, pady=7)
+                            relief="flat", borderwidth=0, highlightthickness=0,
+                            font=fonts["reading"], padx=10, pady=8, spacing2=2)
+        self.text._engram_framed = True
+        self.text.bind("<FocusIn>", lambda _e: surface.configure(style="PanelFocus.TFrame"), add=True)
+        self.text.bind("<FocusOut>", lambda _e: surface.configure(style="Panel.TFrame"), add=True)
         bar = ttk.Scrollbar(surface, orient="vertical", command=self.text.yview)
-        bar.pack(side="right", fill="y")
+        bar.pack(side="right", fill="y", padx=(0, 1), pady=1)
         self.text.configure(yscrollcommand=bar.set)
         self.text.pack(side="left", fill="both", expand=True)
         self.bind("<Configure>", self._wrap)
@@ -48,19 +55,18 @@ class _Passage(ttk.LabelFrame):
         self._theme()
 
     def _wrap(self, event):
-        length = max(1, event.width - 22)
+        length = max(1, event.width - 26)
         self.heading.configure(wraplength=length)
         self.meta.configure(wraplength=length)
 
     def _theme(self, _event=None):
-        style = ttk.Style(self)
-        colors = {
-            "background": style.lookup("Treeview", "fieldbackground"),
-            "foreground": style.lookup("TLabel", "foreground"),
-            "selectbackground": style.lookup("Treeview", "background", ("selected",)),
-            "selectforeground": style.lookup("Treeview", "foreground", ("selected",)),
-        }
-        self.text.configure(**{option: color for option, color in colors.items() if color})
+        p = appearance.current_palette(self)
+        self.text.configure(
+            background=p["surface"],
+            foreground=p["text"],
+            selectbackground=p["selection"],
+            selectforeground=p["text"],
+        )
 
     def load(self, fact):
         if fact is self.fact:
@@ -87,7 +93,7 @@ class _Passage(ttk.LabelFrame):
 
 class Memory(ttk.Frame):
     def __init__(self, parent, app):
-        super().__init__(parent, padding=(5, 12))
+        super().__init__(parent, padding=(0, 14, 0, 10))
         self.app = app
         self.findings = {}
         self.status = tk.StringVar(master=self, value=START_MESSAGE)

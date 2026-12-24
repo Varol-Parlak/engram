@@ -5,6 +5,8 @@ import tkinter as tk
 from tkinter import ttk
 from urllib.parse import unquote
 
+from . import appearance
+
 
 _PROVIDERS = {"chatgpt": "ChatGPT", "claude": "Claude", "messages": "Imported messages"}
 _ORIGIN = re.compile(
@@ -95,29 +97,34 @@ def show_thread(parent, store, revision_id: str):
     window.minsize(540, 360)
     window.bind("<Escape>", lambda event: window.destroy())
 
-    panel = ttk.Frame(window, padding=(20, 16, 20, 16))
+    panel = ttk.Frame(window, padding=(22, 18, 22, 18))
     panel.pack(fill="both", expand=True)
+    fonts = appearance.resolve_fonts(window)
+    p = appearance.current_palette(window)
     title = _title(origin)
     ttk.Label(panel, text=title if len(title) <= 160 else title[:159] + "…",
-              wraplength=490, font=("Segoe UI Semibold", 17)).pack(anchor="w")
+              wraplength=540, style="Title.TLabel").pack(anchor="w")
     ttk.Label(panel, text=f"{_PROVIDERS[origin['provider']]}  ·  {len(turns)} imported "
                           f"{'turn' if len(turns) == 1 else 'turns'}",
               style="Muted.TLabel").pack(anchor="w", pady=(3, 12))
 
-    body = ttk.Frame(panel)
+    body = ttk.Frame(panel, style="Panel.TFrame", padding=1)
     body.pack(fill="both", expand=True)
-    transcript = tk.Text(body, wrap="word", relief="flat", borderwidth=0, padx=15, pady=12,
-                         background="white", foreground="#192a40", font=("Segoe UI", 11),
-                         highlightthickness=1, highlightbackground="#d6e1ed",
-                         highlightcolor="#235dba")
+    transcript = tk.Text(body, wrap="word", relief="flat", borderwidth=0, highlightthickness=0,
+                         padx=16, pady=14, spacing2=2, background=p["surface"], foreground=p["text"],
+                         selectbackground=p["selection"], selectforeground=p["text"],
+                         font=fonts["reading_lg"])
+    transcript._engram_framed = True
+    transcript.bind("<FocusIn>", lambda _e: body.configure(style="PanelFocus.TFrame"), add=True)
+    transcript.bind("<FocusOut>", lambda _e: body.configure(style="Panel.TFrame"), add=True)
     scroll = ttk.Scrollbar(body, orient="vertical", command=transcript.yview)
-    scroll.pack(side="right", fill="y")
+    scroll.pack(side="right", fill="y", padx=(0, 1), pady=1)
     transcript.configure(yscrollcommand=scroll.set)
     transcript.pack(side="left", fill="both", expand=True)
-    transcript.tag_configure("heading", foreground="#235dba", font=("Segoe UI Semibold", 10),
-                             spacing1=7, spacing3=5, lmargin1=8, lmargin2=8, rmargin=8)
+    transcript.tag_configure("heading", foreground=p["link"], font=fonts["ui_semibold"],
+                             spacing1=8, spacing3=4, lmargin1=8, lmargin2=8, rmargin=8)
     transcript.tag_configure("message", spacing3=8, lmargin1=8, lmargin2=8, rmargin=8)
-    transcript.tag_configure("selected", background="#e5efff")
+    transcript.tag_configure("selected", background=p["selection"], foreground=p["text"])
 
     for index, row in enumerate(turns):
         if index:

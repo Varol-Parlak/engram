@@ -86,16 +86,18 @@ class ProjectWatch:
         window.title("Project folders")
         window.transient(app.root)
         window.bind("<Escape>", lambda _: window.destroy())
-        frame = ttk.Frame(window, padding=20)
+        frame = ttk.Frame(window, padding=22)
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text="Project tracking", style="Title.TLabel").pack(anchor="w")
         ttk.Label(frame, text="Watch one parent folder. Every five minutes Engram checks each direct "
                   "subfolder for a README and up to 100 recent local Git commit dates and subjects. "
                   "No source code or remote fetches. Status exclusions and Pause capture apply. "
-                  "Stopping keeps previous snapshots.", wraplength=500, justify="left").pack(anchor="w", pady=10)
+                  "Stopping keeps previous snapshots.", wraplength=500, justify="left",
+                  style="Muted.TLabel").pack(anchor="w", pady=(8, 12))
         parent = app.store.get("project_root", "")
-        ttk.Label(frame, text=parent or "Tracking is off", wraplength=500).pack(anchor="w")
-        ttk.Label(frame, textvariable=self.status, style="Muted.TLabel").pack(anchor="w", pady=8)
+        ttk.Label(frame, text=parent or "Tracking is off",
+                  style="Mono.TLabel" if parent else "Muted.TLabel", wraplength=500).pack(anchor="w")
+        ttk.Label(frame, textvariable=self.status, style="Muted.TLabel").pack(anchor="w", pady=(6, 14))
         actions = ttk.Frame(frame)
         actions.pack(fill="x")
 

@@ -5,6 +5,7 @@ import re
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from . import appearance
 from .threads import _ORIGIN, _PROVIDERS, _title
 
 
@@ -71,8 +72,9 @@ class Browser(ttk.Frame):
     """Search imported threads and read their saved turns."""
 
     def __init__(self, parent, app):
-        super().__init__(parent, padding=(12, 14))
+        super().__init__(parent, padding=(0, 12, 0, 10))
         self.app = app
+        fonts = appearance.resolve_fonts(self)
         self.query = tk.StringVar(self)
         self.provider = tk.StringVar(self, ALL_PROVIDERS)
         self._pending = None
@@ -83,14 +85,14 @@ class Browser(ttk.Frame):
         self._turns = []
 
         header = ttk.Frame(self)
-        header.pack(fill="x", pady=(0, 12))
+        header.pack(fill="x", pady=(0, 10))
         ttk.Label(header, text="Conversations", style="Title.TLabel").pack(side="left")
         ttk.Button(header, text="Import conversations", command=app.import_chat,
                    style="Accent.TButton").pack(side="right")
 
         controls = ttk.Frame(self)
-        controls.pack(fill="x", pady=(0, 10))
-        ttk.Label(controls, text="Search").pack(side="left", padx=(0, 8))
+        controls.pack(fill="x", pady=(0, 8))
+        ttk.Label(controls, text="Search", style="Muted.TLabel").pack(side="left", padx=(0, 8))
         self.entry = ttk.Entry(controls, textvariable=self.query)
         self.entry.pack(side="left", fill="x", expand=True)
         self.entry.bind("<Return>", self._focus_results)
@@ -104,10 +106,10 @@ class Browser(ttk.Frame):
 
         body = ttk.Panedwindow(self, orient="horizontal")
         body.pack(fill="both", expand=True)
-        left = ttk.Frame(body, padding=(0, 0, 7, 0))
+        left = ttk.Frame(body, padding=(0, 0, 6, 0))
         body.add(left, weight=1)
         self.count = ttk.Label(left, style="Muted.TLabel")
-        self.count.pack(fill="x", pady=(1, 6))
+        self.count.pack(fill="x", pady=(0, 5))
         list_panel = ttk.Frame(left)
         list_panel.pack(fill="both", expand=True)
         self.table = ttk.Treeview(list_panel, columns=("title", "provider"), show="headings",
@@ -123,13 +125,13 @@ class Browser(ttk.Frame):
         self.table.bind("<<TreeviewSelect>>", self._preview)
         self.table.bind("<Return>", self._focus_turns)
 
-        right = ttk.Frame(body, padding=(7, 0, 0, 0))
+        right = ttk.Frame(body, padding=(6, 0, 0, 0))
         body.add(right, weight=3)
-        self.title = ttk.Label(right, font=("Segoe UI Semibold", 14))
+        self.title = ttk.Label(right, style="Heading.TLabel")
         self.title.pack(fill="x")
         self.title.bind("<Configure>", lambda event: self.title.configure(wraplength=max(1, event.width)))
         self.details = ttk.Label(right, style="Muted.TLabel")
-        self.details.pack(fill="x", pady=(3, 8))
+        self.details.pack(fill="x", pady=(2, 6))
 
         actions = ttk.Frame(right)
         actions.pack(side="bottom", fill="x", pady=(8, 0))
@@ -142,18 +144,21 @@ class Browser(ttk.Frame):
         self.remember = ttk.Button(actions, text="Remember again", command=self._remember_passage, state="disabled")
         self.remember.pack(side="right", padx=(0, 8))
 
-        transcript_panel = ttk.Frame(right)
+        transcript_panel = ttk.Frame(right, style="Panel.TFrame", padding=1)
         transcript_panel.pack(fill="both", expand=True)
         self.transcript = tk.Text(transcript_panel, wrap="word", relief="flat", borderwidth=0,
-                                  width=38, height=8, padx=16, pady=12,
-                                  state="disabled", font=("Segoe UI", 10))
+                                  highlightthickness=0, width=38, height=8, padx=16, pady=12,
+                                  spacing2=2, state="disabled", font=fonts["reading"])
+        self.transcript._engram_framed = True
+        self.transcript.bind("<FocusIn>", lambda _e: transcript_panel.configure(style="PanelFocus.TFrame"), add=True)
+        self.transcript.bind("<FocusOut>", lambda _e: transcript_panel.configure(style="Panel.TFrame"), add=True)
         bar = ttk.Scrollbar(transcript_panel, command=self.transcript.yview)
-        bar.pack(side="right", fill="y")
+        bar.pack(side="right", fill="y", padx=(0, 1), pady=1)
         self.transcript.configure(yscrollcommand=bar.set)
         self.transcript.pack(side="left", fill="both", expand=True)
-        self.transcript.tag_configure("role", font=("Segoe UI Semibold", 11), spacing1=8, spacing3=5)
-        self.transcript.tag_configure("message", spacing3=5)
-        self.transcript.tag_configure("source", underline=True, spacing3=15)
+        self.transcript.tag_configure("role", font=fonts["ui_semibold"], spacing1=10, spacing3=4)
+        self.transcript.tag_configure("message", spacing3=6)
+        self.transcript.tag_configure("source", underline=True, spacing3=14)
         self.transcript.tag_configure("empty", spacing1=8)
         self.transcript.tag_bind("source", "<Enter>", lambda _event: self.transcript.configure(cursor="hand2"))
         self.transcript.tag_bind("source", "<Leave>", lambda _event: self.transcript.configure(cursor="xterm"))
@@ -166,19 +171,17 @@ class Browser(ttk.Frame):
         self.refresh()
 
     def _sync_theme(self, _event=None):
-        style = ttk.Style(self)
-        foreground = style.lookup("Treeview", "foreground")
-        background = style.lookup("Treeview", "fieldbackground") or style.lookup("Treeview", "background")
-        muted = style.lookup("Muted.TLabel", "foreground")
-        accent = style.lookup("TNotebook.Tab", "foreground", ("selected",)) or foreground
-        colors = {key: value for key, value in (
-            ("background", background), ("foreground", foreground),
-            ("selectbackground", style.lookup("Treeview", "background", ("selected",))),
-            ("selectforeground", style.lookup("Treeview", "foreground", ("selected",))),
-        ) if value}
-        self.transcript.configure(**colors)
-        self.transcript.tag_configure("source", foreground=accent)
-        self.transcript.tag_configure("empty", foreground=muted)
+        p = appearance.current_palette(self)
+        self.transcript.configure(
+            background=p["surface"],
+            foreground=p["text"],
+            insertbackground=p["text"],
+            selectbackground=p["selection"],
+            selectforeground=p["text"],
+        )
+        self.transcript.tag_configure("role", foreground=p["text"])
+        self.transcript.tag_configure("source", foreground=p["link"])
+        self.transcript.tag_configure("empty", foreground=p["muted"])
 
     def clear(self):
         self._store_version = None

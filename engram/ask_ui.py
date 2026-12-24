@@ -4,13 +4,15 @@ from datetime import date
 import tkinter as tk
 from tkinter import font, ttk
 
+from . import appearance
 from .ask_retrieval import HISTORY_LIMIT
 
 
 class Ask(ttk.Frame):
     def __init__(self, parent, app):
-        super().__init__(parent, padding=(5, 12))
+        super().__init__(parent, padding=(0, 14, 0, 10))
         self.app = app
+        fonts = appearance.resolve_fonts(self)
         self.history = deque(maxlen=HISTORY_LIMIT)
         self.pending = None
         self.turns = 0
@@ -21,10 +23,11 @@ class Ask(ttk.Frame):
 
         header = ttk.Frame(self)
         header.pack(fill="x", pady=(0, 10))
-        ttk.Button(header, text="Clear conversation", command=self.clear).pack(side="right", anchor="n")
+        ttk.Button(header, text="Clear conversation", style="Ghost.TButton",
+                   command=self.clear).pack(side="right", anchor="n")
         ttk.Label(header, text="Ask your library", style="Title.TLabel").pack(anchor="w")
         ttk.Label(header, text="Ask a question about your saved conversations and project notes.",
-                  style="Muted.TLabel").pack(anchor="w")
+                  style="Muted.TLabel").pack(anchor="w", pady=(2, 0))
 
         scope = ttk.Frame(self)
         scope.pack(fill="x", pady=(0, 8))
@@ -36,11 +39,11 @@ class Ask(ttk.Frame):
             ttk.Label(scope, text=label, style="Muted.TLabel").pack(side="left", padx=(0, 6))
             ttk.Entry(scope, width=12, textvariable=var).pack(side="left", padx=(0, 12))
             var.trace_add("write", self._scope_changed)
-        ttk.Label(scope, text="YYYY-MM-DD", style="Muted.TLabel").pack(side="left")
+        ttk.Label(scope, text="YYYY-MM-DD", style="Mono.TLabel").pack(side="left")
 
         composer = ttk.Frame(self)
         composer.pack(fill="x", pady=(0, 6))
-        self.entry = ttk.Entry(composer, textvariable=self.query, font=("Segoe UI", 12))
+        self.entry = ttk.Entry(composer, textvariable=self.query, font=fonts["composer"])
         self.entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
         self.entry.bind("<Return>", self._submit)
         self.send = ttk.Button(composer, text="Ask", command=self._submit, style="Accent.TButton")
@@ -49,7 +52,7 @@ class Ask(ttk.Frame):
         self.cancel.pack(side="left", padx=(6, 0))
 
         feedback = ttk.Frame(self)
-        feedback.pack(fill="x", pady=(0, 8))
+        feedback.pack(fill="x", pady=(0, 10))
         ttk.Label(feedback, textvariable=self.status, style="Muted.TLabel").pack(side="left")
         self.progress = ttk.Progressbar(feedback, mode="indeterminate", length=86)
         self.progress.pack(side="right")
@@ -60,13 +63,12 @@ class Ask(ttk.Frame):
         passage_panel = ttk.Frame(panes, padding=(12, 0, 0, 0))
         panes.add(answer_panel, weight=3)
         panes.add(passage_panel, weight=2)
-        ttk.Label(answer_panel, text="Conversation").pack(anchor="w", pady=(0, 5))
+        ttk.Label(answer_panel, text="CONVERSATION", style="Section.TLabel").pack(anchor="w", pady=(0, 6))
         self.transcript = self._reading_surface(answer_panel, width=47, height=9)
-        self.heading_font = font.Font(root=self, font=self.transcript.cget("font"))
-        self.heading_font.configure(weight="bold")
-        self.transcript.tag_configure("heading", font=self.heading_font, spacing1=7)
+        self.heading_font = font.Font(root=self, font=fonts["ui_semibold"])
+        self.transcript.tag_configure("heading", font=self.heading_font, spacing1=8, spacing3=2)
 
-        ttk.Label(passage_panel, text="Sources", style="TLabel").pack(anchor="w", pady=(0, 5))
+        ttk.Label(passage_panel, text="SOURCES", style="Section.TLabel").pack(anchor="w", pady=(0, 6))
         source_list = ttk.Frame(passage_panel)
         source_list.pack(fill="x")
         self.sources = ttk.Treeview(source_list, show="tree", selectmode="browse", height=3)
@@ -78,28 +80,17 @@ class Ask(ttk.Frame):
         self.sources.bind("<Double-Button-1>", self._open_selected)
         self.sources.bind("<Return>", self._open_selected)
         self.open_source = ttk.Button(passage_panel, text="Open source", command=self._open_selected)
-        self.open_source.pack(side="bottom", anchor="e", pady=(6, 0))
-        self.extract = self._reading_surface(passage_panel, width=28, height=4, padding=(0, 6))
+        self.open_source.pack(side="bottom", anchor="e", pady=(8, 0))
+        self.extract = self._reading_surface(passage_panel, width=28, height=4, padding=(8, 0))
 
         self.query.trace_add("write", self._update_controls)
         self.refresh()
         self._reset()
 
     def _reading_surface(self, parent, *, width, height, padding=0):
-        frame = ttk.Frame(parent)
-        frame.pack(fill="both", expand=True, pady=padding)
-        style = ttk.Style(self)
-        colors = {"background": style.lookup("TEntry", "fieldbackground"),
-                  "foreground": style.lookup("TLabel", "foreground"),
-                  "selectbackground": style.lookup("Treeview", "background", ("selected",)),
-                  "selectforeground": style.lookup("Treeview", "foreground", ("selected",))}
-        widget = tk.Text(frame, width=width, height=height, wrap="word", relief="flat",
-                         padx=12, pady=8, spacing3=3, state="disabled",
-                         **{key: value for key, value in colors.items() if value})
-        bar = ttk.Scrollbar(frame, orient="vertical", command=widget.yview)
-        bar.pack(side="right", fill="y")
-        widget.configure(yscrollcommand=bar.set)
-        widget.pack(fill="both", expand=True)
+        widget = appearance.ScrollableText(parent, width=width, height=height, wrap="word",
+                                           padx=14, pady=10, spacing2=2, spacing3=4, state="disabled")
+        widget.pack(fill="both", expand=True, pady=padding)
         return widget
 
     def _project_id(self):
@@ -281,8 +272,8 @@ class Ask(ttk.Frame):
         self.link_count += 1
         tag = f"citation{self.link_count}"
         self.transcript.insert("end", f" [{number}]", tag)
-        accent = ttk.Style(self).lookup("Accent.TButton", "background")
-        self.transcript.tag_configure(tag, underline=True, **({"foreground": accent} if accent else {}))
+        accent = appearance.current_palette(self)["link"]
+        self.transcript.tag_configure(tag, underline=True, foreground=accent)
         self.transcript.tag_bind(tag, "<Enter>", lambda _event: self.transcript.configure(cursor="hand2"))
         self.transcript.tag_bind(tag, "<Leave>", lambda _event: self.transcript.configure(cursor="xterm"))
         self.transcript.tag_bind(tag, "<Button-1>", lambda _event: self.app.open_citation(source, quote))

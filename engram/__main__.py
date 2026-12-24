@@ -4,12 +4,14 @@ import sys
 import tkinter as tk
 from tkinter import messagebox
 
+from engram import appearance
 from engram.app import App
 
 
 def main():
     home = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local/share")) / "Engram"
     home.mkdir(parents=True, exist_ok=True)
+    appearance.enable_dpi_awareness()
     root = tk.Tk()
     # Two independent projections must never write changes to the same library.
     with (home / "session.lock").open("a+b") as session:

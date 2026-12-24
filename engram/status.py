@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import recovery, windows
+from . import appearance, recovery, windows
 from .library import Library
 from .model_settings import estimate_tokens
 from .store import Store, now
@@ -43,8 +43,9 @@ def _preview_history(database, privacy, filters):
 
 class Status(ttk.Frame):
     def __init__(self, parent, app):
-        super().__init__(parent)
+        super().__init__(parent, padding=(0, 10, 0, 8))
         self.app = app
+        fonts = appearance.resolve_fonts(self)
         self.roots = None
         self.exclusions = None
         self.problems = None
@@ -54,18 +55,23 @@ class Status(ttk.Frame):
 
         self.columnconfigure(0, weight=5, uniform="status")
         self.columnconfigure(1, weight=4, uniform="status")
-        self.rowconfigure(1, weight=1)
+        self.rowconfigure(1, weight=1, minsize=290)
         ttk.Label(self, text="Sources & status", style="Title.TLabel").grid(
             row=0, column=0, columnspan=2, sticky="w", pady=(0, 8)
         )
-        sources = ttk.Frame(self)
-        sources.grid(row=1, column=0, sticky="nsew", padx=(0, 14))
-        summary = ttk.Frame(self)
+        sources = ttk.Frame(self, style="Card.TFrame", padding=(12, 10))
+        sources.grid(row=1, column=0, sticky="nsew", padx=(0, 12))
+        sources.columnconfigure(0, weight=1)
+        sources.rowconfigure(1, weight=1)
+        summary = ttk.Frame(self, style="Card.TFrame", padding=(12, 10))
         summary.grid(row=1, column=1, sticky="nsew")
+        summary.columnconfigure(0, weight=1)
+        summary.rowconfigure(6, weight=1)
 
-        ttk.Label(sources, text="Approved folders").pack(anchor="w")
-        root_list = ttk.Frame(sources)
-        root_list.pack(fill="both", expand=True, pady=(3, 0))
+        ttk.Label(sources, text="APPROVED FOLDERS", style="CardSection.TLabel").grid(
+            row=0, column=0, sticky="w")
+        root_list = ttk.Frame(sources, style="CardInner.TFrame")
+        root_list.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
         self.folders = ttk.Treeview(root_list, columns=("folder",), show="headings", height=3,
                                     selectmode="browse")
         self.folders.heading("folder", text="Folder", anchor="w")
@@ -77,50 +83,63 @@ class Status(ttk.Frame):
         scrollbar.grid(row=0, column=1, sticky="ns")
         self.folders.configure(yscrollcommand=scrollbar.set)
         self.folders.bind("<<TreeviewSelect>>", self._folder_selection)
-        folder_actions = ttk.Frame(sources)
-        folder_actions.pack(fill="x", pady=(4, 8))
+        folder_actions = ttk.Frame(sources, style="CardInner.TFrame")
+        folder_actions.grid(row=2, column=0, sticky="ew", pady=(6, 10))
         ttk.Button(folder_actions, text="Add folder…", command=self._add_folder).pack(side="left")
         self.remove = ttk.Button(folder_actions, text="Remove", command=self._remove_folder)
-        self.remove.pack(side="left", padx=(5, 0))
+        self.remove.pack(side="left", padx=(4, 0))
         self.inbox = ttk.Button(folder_actions, text="Set as phone inbox", command=self._set_inbox)
-        self.inbox.pack(side="left", padx=(5, 0))
+        self.inbox.pack(side="left", padx=(4, 0))
 
-        ttk.Label(sources, text="Exclusions").pack(anchor="w")
+        ttk.Label(sources, text="EXCLUSIONS", style="CardSection.TLabel").grid(
+            row=3, column=0, sticky="w")
         ttk.Label(sources, text="One relative glob per line, e.g. private/**",
-                  style="Muted.TLabel").pack(anchor="w", pady=(0, 3))
-        exclusions = ttk.Frame(sources)
-        exclusions.pack(fill="x")
-        exclusion_editor = ttk.Frame(exclusions)
+                  style="CardMuted.TLabel").grid(row=4, column=0, sticky="w", pady=(1, 4))
+        exclusions = ttk.Frame(sources, style="CardInner.TFrame")
+        exclusions.grid(row=5, column=0, sticky="ew")
+        exclusion_editor = ttk.Frame(exclusions, style="Panel.TFrame", padding=1)
         exclusion_editor.pack(side="left", fill="x", expand=True)
         self.exclude_text = tk.Text(exclusion_editor, height=3, width=1, wrap="word",
-                                    font="TkDefaultFont", undo=True)
+                                    font=fonts["mono_sm"], undo=True, relief="flat",
+                                    borderwidth=0, highlightthickness=0, padx=8, pady=5)
+        self.exclude_text._engram_framed = True
+        self.exclude_text.bind("<FocusIn>", lambda _e: exclusion_editor.configure(style="PanelFocus.TFrame"), add=True)
+        self.exclude_text.bind("<FocusOut>", lambda _e: exclusion_editor.configure(style="Panel.TFrame"), add=True)
         self.exclude_text.pack(side="left", fill="x", expand=True)
         scrollbar = ttk.Scrollbar(exclusion_editor, orient="vertical", command=self.exclude_text.yview)
-        scrollbar.pack(side="right", fill="y")
+        scrollbar.pack(side="right", fill="y", padx=(0, 1), pady=1)
         self.exclude_text.configure(yscrollcommand=scrollbar.set)
         ttk.Button(exclusions, text="Save", command=self._save_exclusions).pack(
-            side="left", padx=(5, 0), anchor="n"
+            side="left", padx=(6, 0), anchor="n"
         )
 
-        self.metrics = ttk.Label(summary, justify="left", anchor="w")
-        self.metrics.pack(fill="x")
-        scan_actions = ttk.Frame(summary)
-        scan_actions.pack(fill="x", pady=(6, 4))
+        ttk.Label(summary, text="CAPTURE STATUS", style="CardSection.TLabel").grid(
+            row=0, column=0, sticky="w", pady=(0, 4))
+        self.metrics = ttk.Label(summary, style="Card.TLabel", justify="left", anchor="w")
+        self.metrics.grid(row=1, column=0, sticky="ew")
+        scan_actions = ttk.Frame(summary, style="CardInner.TFrame")
+        scan_actions.grid(row=2, column=0, sticky="ew", pady=(7, 4))
         self.rescan = ttk.Button(scan_actions, text="Rescan now", style="Accent.TButton",
                                  command=self._rescan)
         self.rescan.pack(side="left")
         self.pause = ttk.Button(scan_actions, command=self._toggle_pause)
         self.pause.pack(side="left", padx=(5, 0))
-        ttk.Checkbutton(summary, text="Launch at Windows sign-in", variable=self.startup,
-                        command=self._toggle_startup).pack(anchor="w", pady=(0, 6))
-        ttk.Label(summary, text="Last scan problems").pack(anchor="w")
-        problems = ttk.Frame(summary)
-        problems.pack(fill="both", expand=True, pady=(3, 0))
+        ttk.Checkbutton(summary, text="Launch at Windows sign-in", style="Card.TCheckbutton",
+                        variable=self.startup, command=self._toggle_startup).grid(
+            row=3, column=0, sticky="w", pady=(0, 8))
+        ttk.Label(summary, text="LAST SCAN PROBLEMS", style="CardSection.TLabel").grid(
+            row=5, column=0, sticky="w")
+        problems = ttk.Frame(summary, style="Panel.TFrame", padding=1)
+        problems.grid(row=6, column=0, sticky="nsew", pady=(4, 0))
         self.problem_text = tk.Text(problems, height=3, width=1, wrap="word",
-                                     font="TkDefaultFont", state="disabled")
+                                    font=fonts["mono_sm"], state="disabled", relief="flat",
+                                    borderwidth=0, highlightthickness=0, padx=8, pady=5)
+        self.problem_text._engram_framed = True
+        self.problem_text.bind("<FocusIn>", lambda _e: problems.configure(style="PanelFocus.TFrame"), add=True)
+        self.problem_text.bind("<FocusOut>", lambda _e: problems.configure(style="Panel.TFrame"), add=True)
         self.problem_text.pack(side="left", fill="both", expand=True)
         scrollbar = ttk.Scrollbar(problems, orient="vertical", command=self.problem_text.yview)
-        scrollbar.pack(side="right", fill="y")
+        scrollbar.pack(side="right", fill="y", padx=(0, 1), pady=1)
         self.problem_text.configure(yscrollcommand=scrollbar.set)
 
         privacy = ttk.Label(
@@ -134,10 +153,10 @@ class Status(ttk.Frame):
         self.actions.grid(row=3, column=0, columnspan=2, sticky="ew")
         ttk.Button(self.actions, text="Back up…", command=self._backup).pack(side="left")
         self.restore = ttk.Button(self.actions, text="Restore…", command=self._restore)
-        self.restore.pack(side="left", padx=(5, 0))
+        self.restore.pack(side="left", padx=(4, 0))
 
         background = ttk.Frame(self)
-        background.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        background.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         self.ai_summary = ttk.Label(background, justify="left", wraplength=930)
         self.ai_summary.pack(fill="x")
         ai_actions = ttk.Frame(background)
@@ -145,13 +164,13 @@ class Status(ttk.Frame):
         self.pause_ai = ttk.Button(ai_actions, command=self._toggle_ai)
         self.pause_ai.pack(side="left")
         self.retry_ai = ttk.Button(ai_actions, text="Retry analysis", command=self._retry_ai)
-        self.retry_ai.pack(side="left", padx=5)
+        self.retry_ai.pack(side="left", padx=(4, 0))
         self.history = ttk.Button(ai_actions, text="Analyze older sources…", command=self.open_history)
-        self.history.pack(side="left")
+        self.history.pack(side="left", padx=(4, 0))
         self.resume_history = ttk.Button(ai_actions, command=self._toggle_history)
-        self.resume_history.pack(side="left", padx=5)
+        self.resume_history.pack(side="left", padx=(4, 0))
         self.cancel_history = ttk.Button(ai_actions, text="Cancel historical pass", command=self._cancel_history)
-        self.cancel_history.pack(side="left")
+        self.cancel_history.pack(side="left", padx=(4, 0))
 
     def refresh(self):
         store = self.app.store
