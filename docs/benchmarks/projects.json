@@ -1,0 +1,215 @@
+{
+  "stage": "projects",
+  "prompt": "f495a8faf3a0",
+  "dataset": "00c3947ddb83beda47d917a117a9e090ae18b82488cd2afe21cb40fc17a9a5ea",
+  "settings": {
+    "model": "qwen3.5:9b",
+    "num_ctx": 16384,
+    "num_batch": 128,
+    "temperature": 0.0,
+    "think": false
+  },
+  "digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+  "scores": {
+    "all": {
+      "notes": 12,
+      "expected": 12,
+      "proposed": 12,
+      "standalone": 1,
+      "routable": 11,
+      "assigned": 8,
+      "found": 11,
+      "correct_project": 8,
+      "false_assignment": 0,
+      "routed": 8,
+      "lifecycle": 3,
+      "exact": 3,
+      "action_create": 12,
+      "extra": 1,
+      "median": 1.976,
+      "p95": 6.396,
+      "precision_ci": [
+        0.6461,
+        0.9851
+      ],
+      "recall_ci": [
+        0.6461,
+        0.9851
+      ],
+      "assignment_ci": [
+        0.6756,
+        1.0
+      ],
+      "lifecycle_ci": [
+        0.0975,
+        0.5657
+      ],
+      "exact_ci": [
+        0.0889,
+        0.5323
+      ],
+      "standalone_error_ci": [
+        0.0,
+        0.7935
+      ],
+      "operations": {
+        "create": {
+          "proposed": 12,
+          "exact": 3,
+          "exact_ci": [
+            0.0889,
+            0.5323
+          ]
+        }
+      }
+    },
+    "en": {
+      "notes": 6,
+      "expected": 7,
+      "proposed": 6,
+      "standalone": 0,
+      "routable": 7,
+      "assigned": 6,
+      "found": 6,
+      "correct_project": 6,
+      "false_assignment": 0,
+      "routed": 6,
+      "lifecycle": 2,
+      "exact": 2,
+      "action_create": 6,
+      "median": 2.985,
+      "p95": 6.396,
+      "precision_ci": [
+        0.6097,
+        1.0
+      ],
+      "recall_ci": [
+        0.4869,
+        0.9743
+      ],
+      "assignment_ci": [
+        0.6097,
+        1.0
+      ],
+      "lifecycle_ci": [
+        0.0968,
+        0.7
+      ],
+      "exact_ci": [
+        0.0822,
+        0.6411
+      ],
+      "standalone_error_ci": null,
+      "operations": {
+        "create": {
+          "proposed": 6,
+          "exact": 2,
+          "exact_ci": [
+            0.0968,
+            0.7
+          ]
+        }
+      }
+    },
+    "tr": {
+      "notes": 4,
+      "expected": 3,
+      "proposed": 4,
+      "standalone": 1,
+      "routable": 2,
+      "assigned": 1,
+      "found": 3,
+      "correct_project": 1,
+      "false_assignment": 0,
+      "routed": 1,
+      "lifecycle": 1,
+      "exact": 1,
+      "action_create": 4,
+      "extra": 1,
+      "median": 1.982,
+      "p95": 5.428,
+      "precision_ci": [
+        0.3006,
+        0.9544
+      ],
+      "recall_ci": [
+        0.4385,
+        1.0
+      ],
+      "assignment_ci": [
+        0.2065,
+        1.0
+      ],
+      "lifecycle_ci": [
+        0.0615,
+        0.7923
+      ],
+      "exact_ci": [
+        0.0615,
+        0.7923
+      ],
+      "standalone_error_ci": [
+        0.0,
+        0.7935
+      ],
+      "operations": {
+        "create": {
+          "proposed": 4,
+          "exact": 1,
+          "exact_ci": [
+            0.0456,
+            0.6994
+          ]
+        }
+      }
+    },
+    "mixed": {
+      "notes": 2,
+      "expected": 2,
+      "proposed": 2,
+      "standalone": 0,
+      "routable": 2,
+      "assigned": 1,
+      "found": 2,
+      "correct_project": 1,
+      "false_assignment": 0,
+      "routed": 1,
+      "lifecycle": 0,
+      "exact": 0,
+      "action_create": 2,
+      "median": 1.825,
+      "p95": 1.911,
+      "precision_ci": [
+        0.3424,
+        1.0
+      ],
+      "recall_ci": [
+        0.3424,
+        1.0
+      ],
+      "assignment_ci": [
+        0.2065,
+        1.0
+      ],
+      "lifecycle_ci": [
+        0.0,
+        0.6576
+      ],
+      "exact_ci": [
+        0.0,
+        0.6576
+      ],
+      "standalone_error_ci": null,
+      "operations": {
+        "create": {
+          "proposed": 2,
+          "exact": 0,
+          "exact_ci": [
+            0.0,
+            0.6576
+          ]
+        }
+      }
+    }
+  }
+}

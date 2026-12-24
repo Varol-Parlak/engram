@@ -28,7 +28,7 @@ class CatalogTests(unittest.TestCase):
                 self.assertEqual(lib.projects[key]["description"], "Corrected")
                 row, = store.revisions()
                 self.assertEqual(row["speaker"], "reference")
-                lib.process()
+                self.assertEqual(store.db.execute("SELECT COUNT(*) FROM ai_jobs").fetchone()[0], 0)
                 self.assertFalse(lib.proposals)
                 self.assertFalse(store.find("secret"))
                 readme.write_text("Updated README")

@@ -142,8 +142,9 @@ def _smoke_test(home):
         if (len(app.store.revisions()) != 1 or not match
                 or match["offset"] != note.index("A cobalt")
                 or not app.find.preview.tag_ranges("match")
+                or app.jobs.queue.totals()["pending"] != 1
                 or source.read_bytes().decode("utf-8") != note):
-            raise RuntimeError("Synthetic note capture or passage search failed.")
+            raise RuntimeError("Synthetic note capture, classification queue or passage search failed.")
     finally:
         app.close()
 

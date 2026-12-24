@@ -1,6 +1,7 @@
 """Source approvals and local capture status."""
 
-from datetime import datetime, timezone
+from contextlib import closing
+from datetime import date, datetime, timezone
 import os
 from pathlib import Path, PureWindowsPath
 import sqlite3
@@ -9,7 +10,10 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from . import recovery, windows
-from .store import now
+from .library import Library
+from .model_settings import estimate_tokens
+from .store import Store, now
+from .work_queue import PREFERENCES, WorkQueue
 
 
 def _overlaps(first: Path, second: Path) -> bool:
@@ -28,6 +32,15 @@ def _utc(value: str | None, default: str = "Never") -> str:
     return timestamp.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
+def _preview_history(database, privacy, filters):
+    with closing(Store.reader(database)) as store:
+        if store.ai_epoch() != privacy or not store.ai_available():
+            raise ValueError("AI permissions changed. Check Status and preview again.")
+        selected, sample, counts = WorkQueue(store).historical(Library(store), **filters)
+        tokens = round(sum(estimate_tokens(body) for body in sample) / len(sample) * len(selected)) if sample else 0
+        return selected, counts, tokens, len(sample)
+
+
 class Status(ttk.Frame):
     def __init__(self, parent, app):
         super().__init__(parent)
@@ -35,6 +48,8 @@ class Status(ttk.Frame):
         self.roots = None
         self.exclusions = None
         self.problems = None
+        self.history_window = None
+        self.history_previews = set()
         self.startup = tk.BooleanVar(self)
 
         self.columnconfigure(0, weight=5, uniform="status")
@@ -121,6 +136,23 @@ class Status(ttk.Frame):
         self.restore = ttk.Button(self.actions, text="Restore…", command=self._restore)
         self.restore.pack(side="left", padx=(5, 0))
 
+        background = ttk.Frame(self)
+        background.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self.ai_summary = ttk.Label(background, justify="left", wraplength=930)
+        self.ai_summary.pack(fill="x")
+        ai_actions = ttk.Frame(background)
+        ai_actions.pack(fill="x", pady=(4, 0))
+        self.pause_ai = ttk.Button(ai_actions, command=self._toggle_ai)
+        self.pause_ai.pack(side="left")
+        self.retry_ai = ttk.Button(ai_actions, text="Retry analysis", command=self._retry_ai)
+        self.retry_ai.pack(side="left", padx=5)
+        self.history = ttk.Button(ai_actions, text="Analyze older sources…", command=self.open_history)
+        self.history.pack(side="left")
+        self.resume_history = ttk.Button(ai_actions, command=self._toggle_history)
+        self.resume_history.pack(side="left", padx=5)
+        self.cancel_history = ttk.Button(ai_actions, text="Cancel historical pass", command=self._cancel_history)
+        self.cancel_history.pack(side="left")
+
     def refresh(self):
         store = self.app.store
         roots = store.get("roots", [])
@@ -163,6 +195,7 @@ class Status(ttk.Frame):
         self.rescan.state(["disabled" if paused or not (roots or watching) or self.app.busy else "!disabled"])
         self.restore.state(["disabled" if self.app.busy or self.app.importing else "!disabled"])
         self.startup.set(store.get("startup", False))
+        self.refresh_ai()
 
         problems = tuple(self.app.problems + self.app.watch.problems)
         if problems != self.problems:
@@ -171,6 +204,219 @@ class Status(ttk.Frame):
             self.problem_text.delete("1.0", "end")
             self.problem_text.insert("1.0", "\n".join(problems) or "No problems reported.")
             self.problem_text.configure(state="disabled")
+
+    def refresh_ai(self):
+        jobs = getattr(self.app, "jobs", None)
+        if jobs is None:
+            return
+        store = self.app.store
+        totals = jobs.queue.totals()
+        scan, counts = jobs.queue.rescan_status()
+        privacy = store.get("privacy_pause")
+        paused = store.get("background_ai_paused", False)
+        waiting = totals["pending"] + totals["running"]
+        phases = f"Generation  {jobs.generation.state}  ·  Embeddings  {jobs.embedding.state}"
+        if privacy:
+            phases = str(privacy)
+        elif not jobs.enabled:
+            phases = "Local AI is disabled in this session."
+        detail = f"Analysis  {waiting} pending  ·  {totals['failed']} need retry"
+        if paused:
+            detail += "  ·  Background AI paused"
+        if scan:
+            detail += f"\nHistorical pass  {scan[1].title()}  ·  {counts['complete']}/{sum(counts.values())} processed"
+        self.ai_summary.configure(text=f"{phases}\n{detail}")
+        self.pause_ai.configure(text="Review privacy and resume AI…" if privacy else
+                               "Resume background AI" if paused else "Pause background AI")
+        self.history.state(["disabled" if privacy or (scan and scan[1] in {"active", "paused"}) else "!disabled"])
+        self.retry_ai.state(["!disabled" if totals["failed"] or waiting else "disabled"])
+        state = "!disabled" if scan and scan[1] in {"active", "paused"} else "disabled"
+        self.resume_history.configure(text="Resume historical pass" if scan and scan[1] == "paused"
+                                      else "Pause historical pass")
+        self.resume_history.state([state])
+        self.cancel_history.state([state])
+
+    def _toggle_ai(self):
+        store = self.app.store
+        if not store.ai_available():
+            if not messagebox.askokcancel("Review restored privacy settings",
+                   f"{store.get('privacy_pause')}\n\nReview the library’s exclusions before resuming AI. "
+                   "Older backups and external exports can still contain forgotten passages.", parent=self):
+                return
+            store.resume_ai()
+            self.app.privacy_changed()
+        else:
+            store.set("background_ai_paused", not store.get("background_ai_paused", False))
+            self.app.jobs.invalidate()
+        self.refresh_ai()
+
+    def _retry_ai(self):
+        jobs = self.app.jobs
+        problems = jobs.queue.failures()
+        if not problems:
+            jobs.retry()
+            return
+        window = tk.Toplevel(self)
+        window.title("Analysis failures")
+        window.transient(self)
+        body = ttk.Frame(window, padding=14)
+        body.pack(fill="both", expand=True)
+        table = ttk.Treeview(body, columns=("source", "reason"), show="headings", selectmode="browse", height=7)
+        for key, label, width in (("source", "Source", 225), ("reason", "Reason", 425)):
+            table.heading(key, text=label, anchor="w")
+            table.column(key, width=width)
+        table.pack(fill="both", expand=True, pady=(0, 8))
+        for rid, path, reason, operation in problems:
+            label = f"{path} · Preference analysis" if operation == PREFERENCES else path
+            table.insert("", "end", iid=f"{operation}:{rid}", values=(label, reason))
+        table.selection_set(f"{problems[0][3]}:{problems[0][0]}")
+
+        def retry(selected=False):
+            selection = table.selection()
+            if selected and not selection:
+                return
+            if selected:
+                operation, revision_id = selection[0].split(":", 1)
+                jobs.retry(revision_id, operation)
+            else:
+                jobs.retry()
+            window.destroy()
+
+        ttk.Button(body, text="Retry selected", command=lambda: retry(True)).pack(side="left")
+        ttk.Button(body, text="Retry all", command=retry).pack(side="left", padx=5)
+        window.bind("<Escape>", lambda _: window.destroy())
+
+    def open_history(self):
+        jobs = self.app.jobs
+        if not self.app.store.ai_available() or jobs.queue.active_rescan():
+            self.app.notice("Check AI access and the current historical pass in Status.")
+            return
+        if self.history_window and self.history_window.winfo_exists():
+            self.history_window.lift()
+            return
+        window = tk.Toplevel(self)
+        self.history_window = window
+        window.title("Analyze older sources")
+        window.transient(self)
+        window.bind("<Escape>", lambda _: window.destroy())
+        body = ttk.Frame(window, padding=16)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(1, weight=1)
+        project_names = {p["name"]: p["id"] for p in self.app.library.projects.values()}
+        source, project, since, until, summary = (tk.StringVar(window) for _ in range(5))
+        project.set("All projects")
+        for row, (label, value) in enumerate((("Source contains", source), ("Project", project),
+                ("From date (YYYY-MM-DD)", since), ("Through date (YYYY-MM-DD)", until))):
+            ttk.Label(body, text=label).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=3)
+            if value is project:
+                field = ttk.Combobox(body, textvariable=value, state="readonly",
+                                     values=["All projects", *sorted(project_names)])
+            else:
+                field = ttk.Entry(body, textvariable=value, width=38)
+            field.grid(row=row, column=1, sticky="ew", pady=3)
+        summary.set("Leave filters empty to preview the eligible library. Suggestions will wait for review.")
+        ttk.Label(body, textvariable=summary, wraplength=470, justify="left").grid(
+            row=4, column=0, columnspan=2, sticky="ew", pady=9)
+        selected = []
+        privacy = None
+        preview_version = 0
+
+        def preview():
+            nonlocal privacy, preview_version
+            start, end = since.get().strip(), until.get().strip()
+            try:
+                if any(date.fromisoformat(value).isoformat() != value for value in (start, end) if value):
+                    raise ValueError
+                if start and end and start > end:
+                    raise ValueError
+            except ValueError:
+                summary.set("Enter an ordered date range using YYYY-MM-DD.")
+                return
+            preview_version += 1
+            privacy = self.app.store.ai_epoch()
+            filters = dict(source=source.get(), project=project_names.get(project.get()), since=start, until=end)
+            future = self.app.pool.submit(_preview_history, self.app.store.path, privacy, filters)
+            self.history_previews.add(future)
+            summary.set("Counting eligible saved revisions…")
+            enqueue.state(["disabled"])
+            finish_preview(future, preview_version)
+
+        def finish_preview(future, version):
+            nonlocal selected
+            if future.done():
+                self.history_previews.discard(future)
+            if not window.winfo_exists() or version != preview_version:
+                return
+            if not future.done():
+                window.after(120, finish_preview, future, version)
+                return
+            if self.app.store.ai_epoch() != privacy:
+                summary.set("AI permissions changed. Check Status and preview again.")
+                return
+            try:
+                selected, counts, tokens, size = future.result()
+            except (OSError, sqlite3.Error, ValueError):
+                summary.set("Preview could not read the eligible library. Check Status and retry.")
+                return
+            summary.set(f"{counts['matched']} matched  ·  {counts['eligible']} eligible  ·  "
+                        f"{counts['excluded']} excluded  ·  {counts['existing']} already processed or queued.\n"
+                        + (f"Estimated {tokens:,} input tokens for stored text, based on {size} local revisions. "
+                           "Prompts and responses add tokens." if size else ""))
+            enqueue.state(["!disabled" if selected else "disabled"])
+
+        def start():
+            if not self.app.store.ai_available() or privacy != self.app.store.ai_epoch():
+                summary.set("AI permissions changed. Check Status and preview again before queuing.")
+                enqueue.state(["disabled"])
+                return
+            try:
+                jobs.queue.start_rescan(selected)
+            except (ValueError, sqlite3.Error) as exc:
+                summary.set(str(exc))
+                return
+            jobs.next_queue_check = 0
+            window.destroy()
+            self.refresh_ai()
+
+        def stale(*_):
+            nonlocal preview_version
+            preview_version += 1
+            enqueue.state(["disabled"])
+            summary.set("Preview the updated filters before starting the historical pass.")
+
+        controls = ttk.Frame(body)
+        controls.grid(row=5, column=0, columnspan=2, sticky="e")
+        ttk.Button(controls, text="Preview", command=preview).pack(side="left", padx=5)
+        enqueue = ttk.Button(controls, text="Start historical pass", command=start, state="disabled")
+        enqueue.pack(side="left")
+        for value in (source, project, since, until):
+            value.trace_add("write", stale)
+
+    def reading_history(self):
+        self.history_previews = {future for future in self.history_previews if not future.done()}
+        return bool(self.history_previews)
+
+    def invalidate_history(self):
+        if self.history_window is not None and self.history_window.winfo_exists():
+            self.history_window.destroy()
+        self.history_window = None
+        self.reading_history()
+
+    def _toggle_history(self):
+        jobs = self.app.jobs
+        record = jobs.queue.active_rescan()
+        if record:
+            jobs.queue.control_rescan(record[0], "active" if record[1] == "paused" else "paused")
+            jobs.next_queue_check = 0
+            self.refresh_ai()
+
+    def _cancel_history(self):
+        jobs = self.app.jobs
+        record = jobs.queue.active_rescan()
+        if record and messagebox.askokcancel("Cancel historical pass",
+                 "Cancel remaining work in this historical pass? Processed results stay in Review.", parent=self):
+            jobs.queue.control_rescan(record[0], "cancelled")
+            self.refresh_ai()
 
     def _selected_folder(self):
         selected = self.folders.selection()
@@ -245,7 +491,11 @@ class Status(ttk.Frame):
 
     def _toggle_pause(self):
         paused = not self.app.store.get("paused", False)
-        self._save_setting("paused", paused, "Capture paused." if paused else "Capture resumed.")
+        self.app.store.set("paused", paused)
+        self.app.notice("Capture paused." if paused else "Capture resumed.")
+        if not paused:
+            self.app.scan_now()
+        self.refresh()
 
     def _rescan(self):
         self.app.watch.start(manual=True)
@@ -315,7 +565,7 @@ class Status(ttk.Frame):
         ):
             return
         if self.app.busy or self.app.importing or self.app.reading_library() or self.app.watch.running:
-            self.app.notice("Library busy. Pause capture and retry after the current job finishes.")
+            self.app.notice("Library busy. Pause capture and background AI, then retry after current work finishes.")
             return
         store = self.app.store
         startup = store.get("startup", False)

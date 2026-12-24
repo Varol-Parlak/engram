@@ -53,18 +53,30 @@ def daily_backup(store: Store, folder: Path) -> Path:
 def restore_checked(store: Store, backup: Path) -> None:
     """Restore validated data and require new approval before monitoring folders."""
     path = store.path
+    if Path(backup).resolve() == path.resolve():
+        raise ValueError("Choose a backup separate from the live library.")
     with TemporaryDirectory(dir=path.parent) as folder:
         staged = Path(folder) / "restored.db"
-        restore(backup, staged)
+        restore(backup, staged, local=store)
         with closing(Store(staged)) as recovered:
             try:
                 for (value,) in recovered.db.execute("SELECT value FROM settings"):
                     json.loads(value)
                 library = Library(recovered)
+
+                def verify(proof):
+                    exact = library._evidence(proof["revision_id"], proof["quote"], start=proof.get("start"),
+                                              end=proof.get("end"), role=proof.get("role", "statement"))
+                    if proof.get("span_id", exact["span_id"]) != exact["span_id"]:
+                        raise ValueError("Invalid evidence identity")
+
                 for item in [*library.items.values(), *library.proposals.values()]:
                     library._validate(item)
                     for proof in item.get("evidence", [item]):
-                        library._evidence(proof["revision_id"], proof["quote"])
+                        verify(proof)
+                for link in getattr(library, "relationships", {}).values():
+                    for proof in link["evidence"]:
+                        verify(proof)
             except (KeyError, TypeError, ValueError, AttributeError) as exc:
                 raise ValueError("The backup contains invalid settings, changes or evidence.") from exc
             for key, value in {"roots": [], "project_root": "", "paused": True, "startup": False,

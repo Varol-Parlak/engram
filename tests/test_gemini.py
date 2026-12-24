@@ -51,7 +51,8 @@ class GeminiTests(unittest.TestCase):
         lib = Library(self.store)
         idea = "Idea: add a reading list"
         inbox = self.store.capture("idea.md", idea, root=str(self.base), written="2025-04-01")
-        lib.process()
+        lib.queue_local(inbox, [dict(title="reading list", kind="idea", state="suggested",
+                                     quote=idea, project_id=None)])
         item = lib.accept(next(iter(lib.proposals)))
         result = self.load({"conversations": [
             {"messages": [
@@ -64,13 +65,14 @@ class GeminiTests(unittest.TestCase):
             {"type": "digest", "messages": [{"role": "user", "content": "Decision: delete the website"}]},
         ]})
         self.assertEqual((result["added"], result["skipped"]), (3, 3))
-        lib.process()
-        proposal, = lib.proposals.values()
-        self.assertEqual(lib.accept(proposal["id"]), item)
+        # The imported user message can be attached by hand. A copy must
+        # never count as a second independent preference or new memory.
+        copy = next(r for r in self.store.revisions() if r["speaker"] == "user" and r["id"] != inbox)
+        lib.manual("reading list", "idea", "suggested", None, item_id=item, revision_id=copy["id"], quote=idea)
         self.assertEqual(len(lib.items), 1)
         self.assertEqual({e["revision_id"] for e in lib.items[item]["evidence"]},
-                         {inbox, proposal["revision_id"]})
-        gemini = next(r for r in self.store.revisions() if r["id"] == proposal["revision_id"])
+                         {inbox, copy["id"]})
+        gemini = copy
         self.assertTrue(gemini["path"].startswith("gemini://"))
         self.assertEqual(len([r for r in self.store.revisions() if r["speaker"] == "assistant"]), 2)
 

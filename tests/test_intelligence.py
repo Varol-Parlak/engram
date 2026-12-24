@@ -69,9 +69,11 @@ class IntelligenceTests(unittest.TestCase):
         rid = self.store.capture("user.md", quote)
         assistant = self.store.capture("bot.md", quote, root="chat", speaker="assistant")
         sensitive = self.store.capture("secret.md", "password: invented")
-        self.assertIsNone(self.lib.prompt(assistant))
-        self.assertIsNone(self.lib.prompt(sensitive))
-        self.assertEqual(self.lib.prompt(), (rid, quote))
+        self.assertTrue(self.lib.prompt(assistant)[1]["windows"])
+        self.assertFalse(self.lib.prompt(sensitive)[1]["windows"])
+        selected, context = self.lib.prompt()
+        self.assertEqual(selected, rid)
+        self.assertEqual(context["windows"][0]["passages"][0]["text"], quote)
         suggestion = dict(title="color palette editor", kind="idea", state="suggested",
                           project_id=None, quote=quote)
         with self.assertRaises(ValueError):
@@ -87,11 +89,14 @@ class IntelligenceTests(unittest.TestCase):
         self.lib.dismiss(proposal["id"])
         self.assertEqual(self.lib.queue_local(rid, [suggestion]), 0)
 
-    def test_only_changed_user_text_is_proposed(self):
+    def test_unchanged_passages_are_retained_as_context(self):
         first = self.store.capture("one.md", "First.\nSecond.")
         self.lib.queue_local(first, [])
         later = self.store.capture("one.md", "First.\nThird.")
-        self.assertEqual(self.lib.prompt(), (later, "Third."))
+        selected, context = self.lib.prompt()
+        self.assertEqual(selected, later)
+        self.assertEqual([(p["text"], p["new"]) for p in context["windows"][0]["passages"]],
+                         [("First.", False), ("Third.", True)])
 
     @patch("engram.local_model.embed", side_effect=lambda texts: [[0.3, 0.4] for _ in texts])
     def test_purge_restore_and_reindex(self, embed):

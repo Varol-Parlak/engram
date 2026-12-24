@@ -24,8 +24,9 @@ For larger contexts, check `ollama ps` with both models loaded, inspect the serv
 
 * **Search** combines words, common Turkish endings, bilingual concepts and Nomic vectors. A quoted phrase searches the literal sequence, ignoring case and accents. The word results appear first while the vector lookup runs.
 * **Ask Engram** (Ctrl+K) answers questions in English or Turkish using your library. Choose a project and dates to narrow the evidence. Try “What changed in the last month?” or “Son bir ayda neler değişti?” Select a citation to inspect the stored passage. Engram checks that each quote appears in its source. The model can still misinterpret evidence. Follow-ups use recent conversation context. Clear the session to start over. Ask sessions are held in memory and excluded from the searchable library.
-* **Connections → Find connections** compares user passages and reviewed items using bilingual rules and available vectors. Check both sources before acting on a possible repeat, conflict, priority change or connection between projects. Dismiss a finding or confirm a repeat to combine evidence. **Review → Activity** lets you undo the combination. Matching is approximate and can miss or misclassify relationships.
-* **Suggest for review** sends the selected user message to the local model. To review new user messages in the background, enable **Review hints** and **Use local model for review hints**. Assistant messages, project READMEs and messages flagged as sensitive stay out of model review. A generated suggestion needs a matching quote and human approval. Review shows which model generated each proposal, including older ones.
+* **Connections → Find connections** displays recorded links and repeated wording. Compare the passages before combining evidence. **Projects → Links** lists related memories and lets you reject a link. **Review → Activity** shows changes and undo history.
+* **Suggest for review** queues the selected message for local analysis. New messages enter a durable queue automatically. The classifier can extract several claims from a note, consult earlier turns on the same branch, compare up to three projects and use relevant active corrections. Assistant suggestions stay attributed to the assistant. The model may leave a note in the archive without creating a suggestion.
+* **Status** shows generation and embedding health separately. If Ollama stops, capture and manual search continue. Failed inputs have a reason and retry action. **Pause background AI** leaves capture and interactive questions available. **Analyze older sources** previews eligible inputs by source, project and date, with a sampled token estimate. Leave filters blank for all eligible unprocessed records. You can pause, resume or cancel a pass. Its suggestions always go to Review.
 * The bottom bar shows indexing progress. Resume capture after a restore. Automatic indexing waits for AC power and lower load. Use **Status → Retry indexing** after fixing a model problem.
 
 The authoritative `engram.sqlite` contains the original text and events. A separate `vectors.sqlite3` maps overlapping chunks of imported user and assistant text, reference documents, cards and reviewed items to normalized float32 vectors. Standard chunks are up to 1,400 characters with 200 characters of overlap. Search compares cosine similarity locally. Backups omit the disposable vector database. A purge or restore clears the index for rebuilding. Protect both files as private data.
@@ -36,7 +37,7 @@ The authoritative `engram.sqlite` contains the original text and events. A separ
 
 Each project can supply one UTF-8 README of up to 2 MB and up to 100 recent commits reachable from the current local Git HEAD per scan. Commit records contain hashes, dates and subjects. Git must be on PATH. Linked worktrees, external object stores and unavailable history are skipped. No remote fetch, code indexing or project commands are involved. New snapshots preserve history and edits to project cards. Stopping tracking retains existing data. **Status → Index projects** offers a one-time import of cards and READMEs.
 
-**Dashboard** lists active projects, open tasks and unfinished ideas. **Projects → Timeline** shows a factual overview, dated activity and linked evidence. Forgotten work includes open tasks and unfinished ideas inactive for at least 30 days. These are prompts for review. Engram does not change their state automatically.
+**Dashboard** lists active projects, open tasks and unfinished ideas. **Projects → Timeline** shows a factual overview, dated activity and linked evidence. Forgotten work includes open tasks and unfinished ideas inactive for at least 30 days. **Likely complete** stays open. Project observations can suggest that assessment on existing work. A Git subject cannot verify a release or close a task. Commits outside the latest observed checkout window remain historical.
 
 ## Use the desktop app
 
@@ -54,7 +55,9 @@ A scan can miss intermediate changes between observations, or files removed befo
 
 ## Organize
 
-Add project names, aliases and descriptions in **Projects**. Select a search result and choose **File passage** for manual filing. Clear **Use local model for review hints** to use offline rules for hints. Open **Review** to compare suggestions with their source and accept, edit, keep unfiled or dismiss them. **Activity** includes undo and lists dependent changes first. **Reprocess** explicitly runs the rules again and retains prior decisions.
+Add project names, aliases and descriptions in **Projects**. Select a search result and choose **File passage** for manual filing. In **Review**, compare a proposed action with its dated sources and the existing item. Accept, edit, dismiss or choose another target. You can attach evidence without changing the item, or create a separate memory. **Activity** shows the changed fields and supporting quotes. Undo preserves independent later edits and identifies dependencies.
+
+After review, the local model can suggest a limited set of everyday preferences covering work times, note formats, planning, navigation, appearance and workspace. These require independent user records on separate days. Inferences are labeled and require review.
 
 **Rebuild views** replays saved events and recreates the search index and Markdown in the local data folder under `Views`. The app saves edits to generated pages separately and asks before replacing them. Keep personal writing in separate files such as `Notes.md` under an approved source folder.
 
@@ -64,9 +67,13 @@ Add project names, aliases and descriptions in **Projects**. Select a search res
 
 **Purge source** in Search permanently removes a captured source and all of its revisions and evidence. It suppresses future imports from that path. Original files, sync providers, personal edits, exports, pre-restore copies and backups can retain copies. Purge has no undo.
 
+To keep the original searchable, highlight text in Search and choose **Exclude selection from AI**. You can also forget an item or a supporting passage in Projects or Review. Engram blocks that span and normalized copies from AI, invalidates in-flight work, clears Ask history and rebuilds derived views. A paraphrase may still be a separate source. Use **Remember again** on an eligible later statement to admit new evidence. The old copies stay excluded. Credential detection is conservative and can miss unfamiliar formats. Keep secrets outside approved folders.
+
+Opening a v1 or v2 library creates a verified `*.pre-v3-*.db` backup before upgrading. For rollback, pause capture and background AI, let current readers finish and use **Restore** with a compatible snapshot. Engram saves a pre-restore copy, resets automation permissions and combines the local exclusion history with the backup. If it cannot verify continuity, AI stays paused until **Status → Review privacy and resume AI**. Original archives, prior backups and exports may retain excluded text. Keep those copies private.
+
 ## Optional automation
 
-All additions start in review. **Status → Automation** shows separate counts and switches for explicitly labeled local ideas and notes. Each requires at least 100 qualifying human reviews with no more than two changes or dismissals. Hints must also be enabled. Ambiguous or conflicting suggestions, updates, tasks, decisions, and chat imports still require review. Automatic changes appear in **Review → Activity** and can be undone. Restoring resets the switches.
+All switches start off. **Status → Automation** shows separate counts for eligible operations. Each requires at least 100 qualifying active human reviews with at most two corrections or dismissals and explicit opt-in. New project assignments, new commitments, uncertain proposals, inferred preferences and standalone links require review. **Keep automation off for this development build.** The [release scorecard](docs/memory-results.md) records the outstanding failures.
 
 ## Test and measure
 
@@ -81,7 +88,9 @@ python -m engram.benchmark
 python -m tests.rag_benchmark
 ```
 
-Run `python -m engram.benchmark --live` to score the default local model's review suggestions against the same labels as the offline rules. Add `--split tune` for the development split. Only classification changes with this flag. The keyword and concept search scores still use offline search.
+Run `python -m engram.benchmark --live` for the legacy Qwen baseline and `python -m engram.benchmark --current` for the current classifier on the original labels. Offline rules and the old Qwen classifier remain available for regression comparisons only. The [release scorecard](docs/memory-results.md) includes commands for the new bilingual cases and connected-answer probes.
+
+**Review → Local trial** starts an optional seven-day measurement window. Review time measures elapsed time while the selected proposal is displayed, including pauses before you act. Up to 500 date and duration pairs stay in local settings. Open the report again to inspect skipped inputs. The read-only command `python -m engram.trial PATH_TO_ENGRAM_SQLITE` reports aggregates and sampled revision IDs. No real trial data belongs in this repository.
 
 For live local models, run `python -m engram.calibration`, `python -m tests.live_ai_smoke` and `python -m tests.ask_smoke --live`. Run `python -m tests.rag_benchmark --live` to compare retrieval on the same bilingual cases with and without Nomic, check cited answers against expected facts and measure abstentions. Add `--json` to inspect the wording and quotes. These use synthetic inputs in temporary libraries. The [field trial](docs/trial.md) describes how to measure capture, search and review with private data. Keep real notes, exports, application data and backups outside this repository.
 

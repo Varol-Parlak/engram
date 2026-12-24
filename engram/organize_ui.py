@@ -1,12 +1,14 @@
 """Review suggestions and organize the local library in Tk."""
 import tkinter as tk
+from time import monotonic
 from tkinter import messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
+from .library import KINDS as ITEM_KINDS, STATES as ITEM_STATES
+from .store import now
 
-
-KINDS = ("idea", "task", "decision", "note")
-STATES = ("suggested", "open", "decided", "done", "postponed", "mentioned")
+KINDS = tuple(sorted(ITEM_KINDS))
+STATES = tuple(sorted(ITEM_STATES))
 
 
 def _selected(tree):
@@ -134,6 +136,7 @@ class _Evidence(ttk.Frame):
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, 4))
         self.open = _button(bar, "Open source", self._open, side="right")
+        self.forget = _button(bar, "Forget…", self._forget, side="right")
         self.picker = ttk.Combobox(bar, width=16, state="readonly")
         self.picker.pack(side="left", fill="x", expand=True, padx=(0, 5))
         self.picker.bind("<<ComboboxSelected>>", lambda event: self._display())
@@ -143,7 +146,9 @@ class _Evidence(ttk.Frame):
     def load(self, entries, empty):
         self.entries = list(entries)
         self.empty = empty
-        self.picker.configure(values=[f"Passage {index}" for index in range(1, len(self.entries) + 1)])
+        self.picker.configure(values=[" · ".join(filter(None, (str(i), e.get("written", "")[:10],
+                                                               e.get("speaker"), e.get("role"))))
+                                      for i, e in enumerate(self.entries, 1)])
         if self.entries:
             self.picker.current(0)
         else:
@@ -159,6 +164,35 @@ class _Evidence(ttk.Frame):
         entry = self._entry()
         _show(self.quote, entry["quote"] if entry else self.empty)
         _enable(self.open, bool(entry))
+        _enable(self.forget, bool(entry))
+
+    def _forget(self):
+        entry = self._entry()
+        if not entry:
+            return
+        quote = entry["quote"]
+        offset = 0
+        if self.quote.tag_ranges("sel"):
+            offset = len(self.quote.get("1.0", "sel.first"))
+            quote = self.quote.get("sel.first", "sel.last")
+        if not quote.strip():
+            return
+        if not messagebox.askokcancel("Forget passage", "Remove dependent AI memories and block this text "
+                "and copies from future AI use? The original remains in manual search. Older backups and "
+                "exports can still contain it.\n\n" + quote[:400], parent=self):
+            return
+        try:
+            rid = entry["revision_id"]
+            source = self.app.store.db.execute("SELECT body FROM revisions WHERE id=?", (rid,)).fetchone()
+            if not source or quote not in source[0]:
+                raise ValueError("This passage has changed. Open its source again.")
+            start = entry.get("start", source[0].find(entry["quote"])) + offset
+            if start < 0 or source[0][start:start + len(quote)] != quote:
+                raise ValueError("The evidence no longer matches this selection.")
+            self.app.store.forget_span(rid, start, start + len(quote))
+            self.app.privacy_changed()
+        except ValueError as exc:
+            messagebox.showerror("Forget passage", str(exc), parent=self)
 
     def _open(self):
         entry = self._entry()
@@ -193,6 +227,10 @@ class Review(_LibraryView):
         self.count = ttk.Label(header, style="Title.TLabel")
         self.count.pack(side="left")
         _button(header, "Activity", self.activity, side="right")
+        _button(header, "Local trial…", self._trial, side="right")
+        self.started = None
+        self.bind("<Map>", lambda _: self._start_timer())
+        self.bind("<Unmap>", lambda _: setattr(self, "started", None))
 
         queue = ttk.Frame(self)
         queue.pack(side="left", fill="both", padx=(0, 12))
@@ -221,6 +259,8 @@ class Review(_LibraryView):
         self.provenance.pack(anchor="w", pady=(0, 4))
         self.form = _ItemForm(edit)
         self.form.pack(fill="x")
+        self.resolve = ttk.Button(edit, text="Choose target or action…", command=self._resolve)
+        self.resolve.pack(anchor="w", pady=(6, 0))
         self.accept = _button(_buttons(edit), "Accept", self._accept, primary=True)
         self.unfiled = _button(self.accept.master, "Keep unfiled", lambda: self._accept(unfiled=True))
         self.dismiss = _button(self.accept.master, "Dismiss", self._dismiss)
@@ -242,19 +282,89 @@ class Review(_LibraryView):
     def _proposal(self):
         return self.library.proposals.get(_selected(self.queue))
 
+    def _trial(self):
+        store = self.app.store
+        if store.get("trial_started"):
+            from .trial import summarize
+            dialog, body = _dialog(self, "Local seven-day trial")
+            result = summarize(store)
+            exposure, review = result["exposure"], result["review"]
+            delay = result["queue"]["capture_to_classification_seconds"]
+            audit = result["skipped_audit"]
+            report = [f"{result['since'][:10]}  –  {result['until'][:10]}",
+                      "Seven days observed" if result["seven_days_observed"] else "Trial in progress",
+                      "", f"{exposure['captures']} captures · {exposure['sources']} sources",
+                      f"{exposure['classified_inputs']} of {exposure['eligible_inputs']} eligible inputs analyzed",
+                      f"Median capture to analysis time · {delay['median'] if delay['count'] else '—'} s",
+                      "", f"{review['proposals_queued']} proposals · {review['accepted']} accepted",
+                      f"{review['accepted_with_edits']} edited · {review['rejected']} dismissed",
+                      f"{review['changes_undone']} changes undone",
+                      f"Median review time · {review['seconds']['median'] or '—'} s",
+                      "", f"{audit['eligible_completed_without_proposals']} eligible inputs produced no suggestions"]
+            if audit["revision_ids"]:
+                ttk.Label(body, text="Inspect a sample of skipped inputs").pack(anchor="w")
+                picker = ttk.Combobox(body, values=audit["revision_ids"], state="readonly")
+                picker.current(0)
+                picker.pack(fill="x")
+
+                def inspect():
+                    rid = picker.get()
+                    if segments := store.ai_segments(rid):
+                        self.app.evidence(rid, segments[0][1])
+
+                _button(_buttons(body), "Open sampled source", inspect)
+            output = _text(body, 18)
+            output.configure(width=62)
+            output.pack(fill="both", expand=True)
+            _show(output, "\n".join(report))
+            _button(_buttons(body), "Close", dialog.destroy)
+        elif messagebox.askokcancel("Start a local seven-day trial?",
+                "Track time spent reviewing suggestions for seven days. Only dates and elapsed "
+                "seconds are saved in this library. No data leaves the computer. "
+                "Return here for review counts and a sample of skipped records.", parent=self):
+            store.set("trial_started", now())
+            self._start_timer()
+
+    def _start_timer(self):
+        self.started = monotonic() if self.winfo_ismapped() and self._proposal() else None
+
+    def _review_change(self, operation, *, parent=None):
+        from datetime import datetime, timedelta
+        store = self.app.store
+        start = self.started
+        if not self.change(operation, parent=parent):
+            return False
+        if start is not None and (trial := store.get("trial_started")):
+            stamp = now()
+            if datetime.fromisoformat(stamp) < datetime.fromisoformat(trial) + timedelta(days=7):
+                samples = store.get("trial_review_seconds", [])
+                store.set("trial_review_seconds", [*samples[-499:], [stamp, round(monotonic()-start, 3)]])
+        return True
+
     def _display(self):
         proposal = self._proposal()
         project_choices = tuple((project["id"], project["name"]) for project in self.library.projects.values())
         target, defaults = self.library.review_defaults(proposal["id"]) if proposal else (None, {})
         if self.current != (proposal, defaults) or self.project_choices != project_choices:
             engine = proposal.get("engine", "rules-v1") if proposal else None
-            self.provenance.configure(text=("Offline rules" if engine == "rules-v1" else f"Generated by {engine}")
-                                      if engine else "")
+            details = []
+            if proposal:
+                details = [proposal.get("action", "create").capitalize(), engine, proposal.get("strength"),
+                           proposal.get("assessment"), proposal.get("uncertainty"), proposal.get("reason")]
+                for relation in proposal.get("relations", []):
+                    other = self.library.items.get(relation["target_id"], {})
+                    details.append(f"{relation['type']} → {other.get('title', 'unavailable')}")
+            self.provenance.configure(text=" · ".join(str(v).replace("_", " ") for v in details if v))
             self.form.load(defaults, self.library.projects, enabled=bool(proposal))
-            self.incoming.load([proposal] if proposal else [], "New suggestions appear here when available.")
+            self.incoming.load((proposal.get("evidence") or [proposal]) if proposal else [],
+                               "New suggestions appear here when available.")
             self.current, self.project_choices = (proposal, defaults), project_choices
-        for button in (self.accept, self.unfiled, self.dismiss):
+            self._start_timer()
+        for button in (self.accept, self.unfiled, self.dismiss, self.resolve):
             _enable(button, bool(proposal))
+        if proposal and proposal.get("action") == "review":
+            _enable(self.accept, False)
+            _enable(self.unfiled, False)
         if target:
             self.target_label.configure(text=f"Existing item · {target['title']} ({target['state']})")
             evidence = sorted(target["evidence"], key=lambda proof: proof.get("written", ""), reverse=True)
@@ -274,12 +384,45 @@ class Review(_LibraryView):
             edits = {key: value for key, value in self.form.values().items() if value != self.current[1][key]}
             if unfiled:
                 edits["project_id"] = None
-            self.change(lambda: self.library.accept(proposal["id"], **edits))
+            self._review_change(lambda: self.library.accept(proposal["id"], **edits))
+
+    def _resolve(self):
+        proposal = self._proposal()
+        if not proposal:
+            return
+        dialog, body = _dialog(self, "Review change")
+        ttk.Label(body, text=proposal["title"], wraplength=520, style="Title.TLabel").pack(anchor="w")
+        ttk.Label(body, text="Select an existing item to update or attach evidence. "
+                  "Create separately leaves existing items unchanged.", wraplength=520).pack(anchor="w", pady=6)
+        actions = _buttons(body)
+        tree = _table(body, (("title", "Existing item", 215), ("project", "Project", 120),
+                             ("state", "Current state", 105), ("date", "Evidence", 100)))
+        for item in _ordered(self.library.items.values(), "title"):
+            project = self.library.projects.get(item["project_id"], {}).get("name", "Unfiled")
+            stamp = max((e["written"] for e in item["evidence"]), default="")
+            tree.insert("", "end", iid=item["id"], values=(item["title"], project, item["state"], stamp[:10]))
+        if proposal.get("target_id") in self.library.items:
+            _select(tree, proposal["target_id"])
+
+        def apply(operation):
+            target = None if operation == "create" else _selected(tree)
+            if not target and operation != "create":
+                messagebox.showinfo("Choose an item", "Select the item to change.", parent=dialog)
+                return
+            edits = {} if operation == "attach" else {
+                k: v for k, v in self.form.values().items() if v != self.current[1][k]}
+            if self._review_change(lambda: self.library.accept(proposal["id"], operation=operation,
+                                                        target_id=target, **edits), parent=dialog):
+                dialog.destroy()
+
+        for action, label in (("update", "Update selected"), ("attach", "Attach evidence"), ("create", "Create separately")):
+            _button(actions, label, lambda op=action: apply(op))
+        _button(actions, "Cancel", dialog.destroy, side="right")
 
     def _dismiss(self):
         proposal = self._proposal()
         if proposal:
-            self.change(lambda: self.library.dismiss(proposal["id"]))
+            self._review_change(lambda: self.library.dismiss(proposal["id"]))
 
     def activity(self):
         dialog, body = _dialog(self, "Activity")
@@ -289,6 +432,8 @@ class Review(_LibraryView):
         _button(bar, "Close", dialog.destroy, side="right")
         tree = _table(body, (("date", "Date", 140), ("action", "Action", 100), ("summary", "Details", 245),
                              ("status", "Status", 76)))
+        details = _text(body, 5)
+        details.pack(fill="x", pady=6)
 
         def load():
             selected = _selected(tree)
@@ -307,6 +452,16 @@ class Review(_LibraryView):
         def update_button():
             entry = rows.get(_selected(tree))
             _enable(undo, bool(entry and entry["active"] and entry["action"] != "Undo"))
+            lines = []
+            if entry:
+                lines.append(f"{entry['actor'].capitalize()} · {entry['summary']}")
+                for field, value in entry.get("changes", {}).items():
+                    old = entry.get("previous", {}).get(field, "—")
+                    lines.append(f"{field.replace('_', ' ').capitalize()} · {old} → {value}")
+                for proof in entry.get("evidence", []):
+                    if self.app.store.ai_text(proof["quote"]):
+                        lines.append(f"{proof.get('written', '')} · {proof.get('role', 'source')} · {proof['quote']}")
+            _show(details, "\n".join(lines))
 
         def reverse():
             entry = rows.get(_selected(tree))
@@ -314,7 +469,7 @@ class Review(_LibraryView):
                 return
             seq = entry["seq"]
             try:
-                dependencies = self.library.dependents(seq)
+                dependencies = self.library.undo_preview(seq)["dependent"]
             except ValueError as exc:
                 messagebox.showerror("Engram", str(exc), parent=dialog)
                 return
@@ -327,6 +482,10 @@ class Review(_LibraryView):
                         summaries.append(f"{later['action']}{detail} (#{dep})")
                     else:
                         summaries.append(f"Generated suggestion update (#{dep})")
+                if entry["actor"] == "automation":
+                    messagebox.showinfo("Review later changes", "Review these dependent changes first.\n\n"
+                                        + "\n".join(summaries), parent=dialog)
+                    return
                 if not messagebox.askyesno("Undo dependent changes",
                                            "Also undo these dependent changes?\n\n" + "\n".join(summaries),
                                            parent=dialog):
@@ -369,6 +528,8 @@ class Projects(_LibraryView):
         _button(actions, "Add item", self.manual, primary=True)
         self.edit_item = _button(actions, "Edit item", self._edit)
         self.merge_item = _button(actions, "Merge item", self._merge)
+        self.forget_item = _button(actions, "Forget…", self._forget_item)
+        self.links = _button(actions, "Links…", self._links)
         _button(actions, "Track projects…", app.watch.manage, side="right")
         evidence = ttk.Frame(detail)
         evidence.pack(side="bottom", fill="x", pady=(6, 0))
@@ -408,18 +569,108 @@ class Projects(_LibraryView):
         _enable(self.timeline, bool(project))
         selected = _selected(self.items)
         self.items.delete(*self.items.get_children())
+        retired = {link["target_id"] for link in self.library.relationships.values()
+                   if link["type"] == "supersedes" and self.library.safe_relation(link)}
         for item in _ordered(self.library.items.values(), "title"):
             if item["project_id"] == project_id:
-                self.items.insert("", "end", iid=item["id"], values=(item["title"], item["kind"], item["state"]))
+                state = "Likely complete" if item.get("assessment") == "likely_complete" else item["state"]
+                if item["id"] in retired:
+                    state = "superseded"
+                elif item["kind"] == "task" and self.library.task_review(item["id"]):
+                    state += " · Review links"
+                self.items.insert("", "end", iid=item["id"], values=(item["title"], item["kind"], state))
         _select(self.items, selected)
         self._show_item()
 
     def _show_item(self):
         item = self._item()
+        if item and item["kind"] == "task" and self.library.task_review(item["id"]):
+            self.links.configure(text="Review links…")
+        else:
+            self.links.configure(text="Links…")
         self.evidence.load(item["evidence"] if item else [],
                            "This item has no source passages." if item else "Select an item to see its evidence.")
         _enable(self.edit_item, bool(item))
         _enable(self.merge_item, bool(item and len(self.library.items) > 1))
+        _enable(self.forget_item, bool(item and item["evidence"]))
+        _enable(self.links, bool(item))
+
+    def _links(self):
+        item = self._item()
+        if not item:
+            return
+        dialog, body = _dialog(self, "Linked memories")
+        ttk.Label(body, text=item["title"], style="Title.TLabel", wraplength=510).pack(anchor="w", pady=6)
+        actions = _buttons(body)
+        tree = _table(body, (("from", "From", 175), ("relation", "Relationship", 125),
+                             ("title", "To", 175)))
+        evidence = _text(body, 4)
+        evidence.pack(fill="x", pady=6)
+        links = {}
+        for link, other in self.library.neighbors(item["id"]):
+            links[link["id"]] = link
+            source = self.library.items[link["source_id"]]
+            target = self.library.items[link["target_id"]]
+            tree.insert("", "end", iid=link["id"], values=(source["title"], link["type"], target["title"]))
+
+        def display(*_):
+            link = links.get(_selected(tree))
+            _enable(reject, bool(link))
+            _show(evidence, "\n".join(e["quote"] for e in link["evidence"]) if link else "No links.")
+
+        def remove():
+            ident = _selected(tree)
+            if ident and self.change(lambda: self.library.unlink(ident), parent=dialog):
+                dialog.destroy()
+
+        reject = _button(actions, "Reject link", remove)
+        _button(actions, "Add link…", lambda: self._add_link(dialog, item))
+        _button(actions, "Close", dialog.destroy, side="right")
+        tree.bind("<<TreeviewSelect>>", display)
+        _select(tree, None)
+        display()
+
+    def _add_link(self, parent, item):
+        dialog, body = _dialog(parent, "Add link")
+        ttk.Label(body, text=item["title"], wraplength=490).pack(anchor="w")
+        relation = ttk.Combobox(body, state="readonly", values=("implements", "addresses", "blocks",
+                                                                "adopts", "settles"))
+        relation.current(0)
+        relation.pack(anchor="w", pady=7)
+        actions = _buttons(body)
+        tree = _table(body, (("title", "Related memory", 245), ("kind", "Kind", 90), ("project", "Project", 145)))
+        for other in _ordered(self.library.items.values(), "title"):
+            if other["id"] == item["id"] or not self.library.safe_item(other):
+                continue
+            name = self.library.projects.get(other["project_id"], {}).get("name", "Unfiled")
+            tree.insert("", "end", iid=other["id"], values=(other["title"], other["kind"], name))
+
+        def create():
+            target = _selected(tree)
+            if not target:
+                messagebox.showinfo("Add link", "Select the related memory.", parent=dialog)
+                return
+            proof = item["evidence"] + self.library.items[target]["evidence"]
+            if self.change(lambda: self.library.link(item["id"], target, relation.get(),
+                                                      project_id=item["project_id"], evidence=proof),
+                           parent=dialog):
+                parent.destroy()
+
+        _button(actions, "Save link", create, primary=True)
+        _button(actions, "Cancel", dialog.destroy, side="right")
+
+    def _forget_item(self):
+        item = self._item()
+        if not item or not messagebox.askokcancel("Forget memory", "Forget this memory and exclude all its "
+                "supporting passages from AI? To exclude only one, use Forget beside that passage. "
+                "Originals remain searchable. Backups and exports may retain this information.\n\n"
+                + item["title"], parent=self):
+            return
+        try:
+            self.library.forget(item_id=item["id"])
+            self.app.privacy_changed()
+        except ValueError as exc:
+            messagebox.showerror("Forget memory", str(exc), parent=self)
 
     def _project_form(self, project=None):
         dialog, body = _dialog(self, "Edit project" if project else "New project")

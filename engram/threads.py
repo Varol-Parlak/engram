@@ -51,6 +51,35 @@ def get_thread(store, revision_id: str) -> list[dict]:
     return [row for _, row in turns]
 
 
+def branch_context(store, revision_id: str, limit=6) -> list[dict]:
+    """Read earlier eligible messages connected by explicit parent links."""
+    selected = store.db.execute("""
+        SELECT m.*, r.rowid AS selected_row FROM revisions r JOIN message_metadata m USING(source_id)
+        WHERE r.id=?
+    """, (revision_id,)).fetchone()
+    if selected is None:
+        return []
+    parent = selected["parent_id"]
+    seen = {selected["message_id"]}
+    turns = []
+    while parent and parent not in seen and len(seen) <= limit:
+        seen.add(parent)
+        row = store.db.execute("""
+            SELECT r.*, m.message_id, m.parent_id, m.conversation_id
+            FROM message_metadata m JOIN revisions r USING(source_id)
+            WHERE m.conversation_id=? AND m.message_id=? AND r.rowid < ?
+            ORDER BY r.rowid DESC LIMIT 1
+        """, (selected["conversation_id"], parent, selected["selected_row"])).fetchone()
+        if row is None:
+            break
+        # A private intervening turn can change the meaning of a reply.
+        if not store.ai_span(row["id"]):
+            break
+        turns.append(dict(row))
+        parent = row["parent_id"]
+    return turns[::-1]
+
+
 def show_thread(parent, store, revision_id: str):
     """Open a scrollable transcript with the selected message highlighted."""
     turns = get_thread(store, revision_id)

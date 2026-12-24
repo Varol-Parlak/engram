@@ -1,0 +1,467 @@
+{
+  "baseline": {
+    "version": "a712240",
+    "classification": {
+      "split": "eval",
+      "classifier": "qwen3.5:9b",
+      "notes": 25,
+      "queries": 20,
+      "top3": {
+        "keyword": 10,
+        "concept": 20
+      },
+      "expected": 27,
+      "proposals": 38,
+      "found": 22,
+      "filed": 19,
+      "correct_project": 15,
+      "correct_kind_and_project": 10,
+      "tentative_promoted": 0,
+      "median_propose_ms": 1150.2,
+      "peak_python_kib": 263
+    },
+    "ask": {
+      "corpus": {
+        "conversations": 4,
+        "messages": 117
+      },
+      "offline": {
+        "all": {
+          "questions": 14,
+          "answerable": 11,
+          "gold_facts": 12,
+          "recall_at_1": 0.4166666666666667,
+          "recall_at_3": 0.8333333333333334,
+          "recall_at_10": 0.8333333333333334,
+          "mrr": 0.6212121212121212,
+          "all_facts_top_10": 9,
+          "no_answer_cases": 3,
+          "empty_no_answer_cases": 1
+        },
+        "en": {
+          "questions": 8,
+          "answerable": 6,
+          "gold_facts": 7,
+          "recall_at_1": 0.14285714285714285,
+          "recall_at_3": 0.8571428571428571,
+          "recall_at_10": 0.8571428571428571,
+          "mrr": 0.47222222222222227,
+          "all_facts_top_10": 5,
+          "no_answer_cases": 2,
+          "empty_no_answer_cases": 1
+        },
+        "tr": {
+          "questions": 6,
+          "answerable": 5,
+          "gold_facts": 5,
+          "recall_at_1": 0.8,
+          "recall_at_3": 0.8,
+          "recall_at_10": 0.8,
+          "mrr": 0.8,
+          "all_facts_top_10": 4,
+          "no_answer_cases": 1,
+          "empty_no_answer_cases": 0
+        }
+      },
+      "index": {
+        "total": 122,
+        "indexed": 122,
+        "pending": 0,
+        "failed": 0,
+        "seconds": 2.03,
+        "embedding_model": "nomic-embed-text:latest",
+        "answer_model": "qwen3.5:9b"
+      },
+      "offline_live_cases": {
+        "all": {
+          "questions": 9,
+          "answerable": 7,
+          "gold_facts": 8,
+          "recall_at_1": 0.25,
+          "recall_at_3": 0.75,
+          "recall_at_10": 0.75,
+          "mrr": 0.5,
+          "all_facts_top_10": 5,
+          "no_answer_cases": 2,
+          "empty_no_answer_cases": 0
+        },
+        "en": {
+          "questions": 5,
+          "answerable": 4,
+          "gold_facts": 5,
+          "recall_at_1": 0.0,
+          "recall_at_3": 0.8,
+          "recall_at_10": 0.8,
+          "mrr": 0.375,
+          "all_facts_top_10": 3,
+          "no_answer_cases": 1,
+          "empty_no_answer_cases": 0
+        },
+        "tr": {
+          "questions": 4,
+          "answerable": 3,
+          "gold_facts": 3,
+          "recall_at_1": 0.6666666666666666,
+          "recall_at_3": 0.6666666666666666,
+          "recall_at_10": 0.6666666666666666,
+          "mrr": 0.6666666666666666,
+          "all_facts_top_10": 2,
+          "no_answer_cases": 1,
+          "empty_no_answer_cases": 0
+        }
+      },
+      "live": {
+        "all": {
+          "questions": 9,
+          "answerable": 7,
+          "gold_facts": 8,
+          "recall_at_1": 0.375,
+          "recall_at_3": 1.0,
+          "recall_at_10": 1.0,
+          "mrr": 0.7142857142857143,
+          "all_facts_top_10": 7,
+          "no_answer_cases": 2,
+          "empty_no_answer_cases": 0,
+          "complete_grounded_answers": 7,
+          "grounded_facts": 8,
+          "claims": 8,
+          "valid_quotes": 8,
+          "supported_claims": 8,
+          "failed_vector_lookups": 0,
+          "failed_answers": 0,
+          "abstentions": 2,
+          "median": 1.949,
+          "p95": 3.103,
+          "complete_ci": [
+            0.6457,
+            1.0
+          ],
+          "abstain_ci": [
+            0.3424,
+            1.0
+          ]
+        },
+        "en": {
+          "questions": 5,
+          "answerable": 4,
+          "gold_facts": 5,
+          "recall_at_1": 0.0,
+          "recall_at_3": 1.0,
+          "recall_at_10": 1.0,
+          "mrr": 0.5,
+          "all_facts_top_10": 4,
+          "no_answer_cases": 1,
+          "empty_no_answer_cases": 0,
+          "complete_grounded_answers": 4,
+          "grounded_facts": 5,
+          "claims": 5,
+          "valid_quotes": 5,
+          "supported_claims": 5,
+          "failed_vector_lookups": 0,
+          "failed_answers": 0,
+          "abstentions": 1,
+          "median": 1.737,
+          "p95": 2.727,
+          "complete_ci": [
+            0.5101,
+            1.0
+          ],
+          "abstain_ci": [
+            0.2065,
+            1.0
+          ]
+        },
+        "tr": {
+          "questions": 4,
+          "answerable": 3,
+          "gold_facts": 3,
+          "recall_at_1": 1.0,
+          "recall_at_3": 1.0,
+          "recall_at_10": 1.0,
+          "mrr": 1.0,
+          "all_facts_top_10": 3,
+          "no_answer_cases": 1,
+          "empty_no_answer_cases": 0,
+          "complete_grounded_answers": 3,
+          "grounded_facts": 3,
+          "claims": 3,
+          "valid_quotes": 3,
+          "supported_claims": 3,
+          "failed_vector_lookups": 0,
+          "failed_answers": 0,
+          "abstentions": 1,
+          "median": 2.1085,
+          "p95": 3.103,
+          "complete_ci": [
+            0.4385,
+            1.0
+          ],
+          "abstain_ci": [
+            0.2065,
+            1.0
+          ]
+        }
+      }
+    }
+  },
+  "current": {
+    "version": "memory-v5",
+    "classification": {
+      "split": "eval",
+      "classifier": "qwen3.5:9b",
+      "prompt": "memory-v5",
+      "settings": {
+        "model": "qwen3.5:9b",
+        "num_ctx": 16384,
+        "num_batch": 128,
+        "temperature": 0.0,
+        "think": false
+      },
+      "dataset": "2a03ef70d6744c1b9eb3dbac1ef983141dc6794f25485c4262e909f8fcd9ff37",
+      "failed": 0,
+      "notes": 25,
+      "queries": 20,
+      "top3": {
+        "keyword": 10,
+        "concept": 20
+      },
+      "expected": 27,
+      "proposals": 38,
+      "found": 17,
+      "filed": 33,
+      "correct_project": 21,
+      "correct_kind_and_project": 14,
+      "tentative_promoted": 1,
+      "median_propose_ms": 3987.385,
+      "p95_propose_ms": 5566.065,
+      "peak_python_kib": 2646
+    },
+    "ask": {
+      "corpus": {
+        "conversations": 4,
+        "messages": 117
+      },
+      "offline": {
+        "all": {
+          "questions": 14,
+          "answerable": 11,
+          "gold_facts": 12,
+          "recall_at_1": 0.4166666666666667,
+          "recall_at_3": 0.8333333333333334,
+          "recall_at_10": 0.8333333333333334,
+          "mrr": 0.6212121212121212,
+          "all_facts_top_10": 9,
+          "no_answer_cases": 3,
+          "empty_no_answer_cases": 1
+        },
+        "en": {
+          "questions": 8,
+          "answerable": 6,
+          "gold_facts": 7,
+          "recall_at_1": 0.14285714285714285,
+          "recall_at_3": 0.8571428571428571,
+          "recall_at_10": 0.8571428571428571,
+          "mrr": 0.47222222222222227,
+          "all_facts_top_10": 5,
+          "no_answer_cases": 2,
+          "empty_no_answer_cases": 1
+        },
+        "tr": {
+          "questions": 6,
+          "answerable": 5,
+          "gold_facts": 5,
+          "recall_at_1": 0.8,
+          "recall_at_3": 0.8,
+          "recall_at_10": 0.8,
+          "mrr": 0.8,
+          "all_facts_top_10": 4,
+          "no_answer_cases": 1,
+          "empty_no_answer_cases": 0
+        }
+      },
+      "index": {
+        "total": 122,
+        "indexed": 122,
+        "pending": 0,
+        "failed": 0,
+        "seconds": 4.527,
+        "embedding_model": "nomic-embed-text:latest",
+        "answer_model": "qwen3.5:9b"
+      },
+      "offline_live_cases": {
+        "all": {
+          "questions": 9,
+          "answerable": 7,
+          "gold_facts": 8,
+          "recall_at_1": 0.25,
+          "recall_at_3": 0.75,
+          "recall_at_10": 0.75,
+          "mrr": 0.5,
+          "all_facts_top_10": 5,
+          "no_answer_cases": 2,
+          "empty_no_answer_cases": 0
+        },
+        "en": {
+          "questions": 5,
+          "answerable": 4,
+          "gold_facts": 5,
+          "recall_at_1": 0.0,
+          "recall_at_3": 0.8,
+          "recall_at_10": 0.8,
+          "mrr": 0.375,
+          "all_facts_top_10": 3,
+          "no_answer_cases": 1,
+          "empty_no_answer_cases": 0
+        },
+        "tr": {
+          "questions": 4,
+          "answerable": 3,
+          "gold_facts": 3,
+          "recall_at_1": 0.6666666666666666,
+          "recall_at_3": 0.6666666666666666,
+          "recall_at_10": 0.6666666666666666,
+          "mrr": 0.6666666666666666,
+          "all_facts_top_10": 2,
+          "no_answer_cases": 1,
+          "empty_no_answer_cases": 0
+        }
+      },
+      "live": {
+        "all": {
+          "questions": 9,
+          "answerable": 7,
+          "gold_facts": 8,
+          "recall_at_1": 0.375,
+          "recall_at_3": 1.0,
+          "recall_at_10": 1.0,
+          "mrr": 0.7142857142857143,
+          "all_facts_top_10": 7,
+          "no_answer_cases": 2,
+          "empty_no_answer_cases": 0,
+          "complete_grounded_answers": 7,
+          "grounded_facts": 8,
+          "claims": 8,
+          "valid_quotes": 8,
+          "supported_claims": 8,
+          "failed_vector_lookups": 0,
+          "failed_answers": 0,
+          "abstentions": 2,
+          "median": 3.099,
+          "p95": 11.329,
+          "complete_ci": [
+            0.6457,
+            1.0
+          ],
+          "abstain_ci": [
+            0.3424,
+            1.0
+          ]
+        },
+        "en": {
+          "questions": 5,
+          "answerable": 4,
+          "gold_facts": 5,
+          "recall_at_1": 0.0,
+          "recall_at_3": 1.0,
+          "recall_at_10": 1.0,
+          "mrr": 0.5,
+          "all_facts_top_10": 4,
+          "no_answer_cases": 1,
+          "empty_no_answer_cases": 0,
+          "complete_grounded_answers": 4,
+          "grounded_facts": 5,
+          "claims": 5,
+          "valid_quotes": 5,
+          "supported_claims": 5,
+          "failed_vector_lookups": 0,
+          "failed_answers": 0,
+          "abstentions": 1,
+          "median": 3.099,
+          "p95": 11.329,
+          "complete_ci": [
+            0.5101,
+            1.0
+          ],
+          "abstain_ci": [
+            0.2065,
+            1.0
+          ]
+        },
+        "tr": {
+          "questions": 4,
+          "answerable": 3,
+          "gold_facts": 3,
+          "recall_at_1": 1.0,
+          "recall_at_3": 1.0,
+          "recall_at_10": 1.0,
+          "mrr": 1.0,
+          "all_facts_top_10": 3,
+          "no_answer_cases": 1,
+          "empty_no_answer_cases": 0,
+          "complete_grounded_answers": 3,
+          "grounded_facts": 3,
+          "claims": 3,
+          "valid_quotes": 3,
+          "supported_claims": 3,
+          "failed_vector_lookups": 0,
+          "failed_answers": 0,
+          "abstentions": 1,
+          "median": 3.291,
+          "p95": 3.702,
+          "complete_ci": [
+            0.4385,
+            1.0
+          ],
+          "abstain_ci": [
+            0.2065,
+            1.0
+          ]
+        }
+      }
+    }
+  },
+  "connected": [
+    {
+      "stage": "proposal",
+      "question": "Which material did I choose for the Cedar courtyard?",
+      "passed": true,
+      "seconds": 0.574
+    },
+    {
+      "stage": "speaker",
+      "question": "What did the assistant suggest for the Cedar courtyard?",
+      "passed": true,
+      "seconds": 1.804
+    },
+    {
+      "stage": "adopted",
+      "question": "Which material did I choose for the Cedar courtyard?",
+      "passed": true,
+      "seconds": 1.855
+    },
+    {
+      "stage": "reversed",
+      "question": "What is the current Cedar courtyard material?",
+      "passed": true,
+      "seconds": 1.891
+    },
+    {
+      "stage": "forgotten",
+      "question": "Which type of slate did I choose for the Cedar courtyard?",
+      "passed": true,
+      "seconds": 2.32
+    },
+    {
+      "stage": "difference",
+      "question": "What is the difference in running time between the Cedar north and south kilns?",
+      "passed": true,
+      "seconds": 0.632
+    },
+    {
+      "stage": "fark",
+      "question": "Cedar kuzey ve güney fırınlarının çalışma süresi farkı kaç dakika?",
+      "passed": true,
+      "seconds": 1.481
+    }
+  ]
+}

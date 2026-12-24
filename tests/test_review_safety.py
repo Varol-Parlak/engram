@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from engram.library import Library
+from tests.classification_fixtures import legacy_review
 from engram.store import Store
 
 
@@ -16,7 +17,7 @@ class ReviewSafetyTests(unittest.TestCase):
 
     def propose(self, name, passage, written):
         revision_id = self.store.capture(name, passage, written=written)
-        self.library.process()
+        legacy_review(self.library)
         proposal, = (p for p in self.library.proposals.values() if p["revision_id"] == revision_id)
         return proposal
 
@@ -44,7 +45,7 @@ class ReviewSafetyTests(unittest.TestCase):
         older = self.propose("older.md", "Maybe add voice commands to Nimbos.", "2025-01-01")
         self.assertEqual(self.library.accept(older["id"]), item_id)
 
-        self.library.process(repeat=True)
+        legacy_review(self.library, repeat=True)
         self.assertFalse(self.library.proposals)
         item = self.library.items[item_id]
         self.assertEqual(item["state"], "postponed")
@@ -77,8 +78,8 @@ class ReviewSafetyTests(unittest.TestCase):
 
         self.store.capture("archive.md", "Idea: add a reading list\nIdea: add bookmarks",
                            root="archive", written="2024-01-01")
-        self.library.process()
-        self.library.process(repeat=True)
+        legacy_review(self.library)
+        legacy_review(self.library, repeat=True)
         proposal, = self.library.proposals.values()
         self.assertEqual(proposal["title"], "add bookmarks")
 

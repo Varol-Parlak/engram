@@ -1,4 +1,4 @@
-"""Conservative offline proposals for the feasibility spike."""
+"""Literal passage parsing and the historical rules benchmark. Never an AI fallback."""
 
 import re
 import unicodedata

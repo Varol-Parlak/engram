@@ -16,6 +16,8 @@ def _display(text, default="", limit=120):
 
 
 def _dashboard_rows(library):
+    if not library.store.ai_available():
+        return [], Counter(), Counter()
     active = {pid: project for pid, project in library.projects.items() if project["status"] == "active"}
     tasks, ideas, latest = Counter(), Counter(), {}
     if not active:
@@ -31,7 +33,7 @@ def _dashboard_rows(library):
 
     for item in library.items.values():
         pid, kind, state = item["project_id"], item["kind"], item["state"]
-        if pid in active:
+        if pid in active and library.safe_item(item):
             if kind == "task" and state == "open":
                 tasks[pid] += 1
             if kind == "idea" and state in {"suggested", "open", "postponed"}:
@@ -209,7 +211,8 @@ class Dashboard(ttk.Frame):
         if stale:
             for item in stale[:3]:
                 self.stale.insert("", "end", iid=item["item_id"], values=(
-                    _display(item["text"], "Saved work"), item["written"][:10]))
+                    ("Likely complete · " if "Likely complete" in item["label"] else "")
+                    + _display(item["text"], "Saved work"), item["written"][:10]))
             self.stale_heading.configure(text=f"Forgotten work · {len(stale)}")
             self.stale.grid()
         else:

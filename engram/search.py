@@ -25,6 +25,8 @@ _POSSESSIVE_SUFFIXES = (
 # Aliases describe a concept in either language. Multiword aliases keep common
 # terms such as "voice" and "assistant" from creating matches on their own.
 _CONCEPTS = (
+    ("choose", "chose", "chosen", "choice", "decide", "decided", "decision", "karar", "sectim", "sectik"),
+    ("suggest", "suggested", "suggestion", "proposal", "proposed", "oneri", "onerdi"),
     ("voice command", "voice control", "spoken command", "sesli komut", "sesle kontrol"),
     ("coding assistant", "code assistant", "programming assistant", "kod asistani", "kod yardimcisi"),
     ("subtitle", "caption", "altyazi", "alt yazi"),

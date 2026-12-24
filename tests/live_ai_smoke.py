@@ -59,9 +59,11 @@ def run():
             assert selected["body"] == note
             assert len(get_thread(app.store, selected["id"])) == 2
             app.ask_button.invoke()
-            wait(app, lambda: app.jobs.request is None and not app.jobs.future)
+            wait(app, lambda: app.jobs.queue.totals()["pending"] == 0 and not app.jobs.future)
             assert not app.library.items
-            assert all(p["quote"] in note and p["state"] == "suggested" for p in app.library.proposals.values())
+            assert all(p["quote"] in (note if p["speaker"] == "user" else "A night theme would help.")
+                       for p in app.library.proposals.values())
+            assert app.library.proposals or app.jobs.queue.failures(), "Expected classification or visible failure"
             print("Imported 2 ChatGPT messages, indexed 3 vectors, matched Turkish text, loaded both turns.")
             print("Local model proposals awaiting review:", len(app.library.proposals))
         finally:

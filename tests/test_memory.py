@@ -4,6 +4,7 @@ import unittest
 
 from engram import memory
 from engram.library import Library
+from tests.classification_fixtures import legacy_review
 from engram.store import Store
 
 
@@ -26,13 +27,13 @@ class MemoryTests(unittest.TestCase):
         repeat = self.repeated()
         self.assertFalse(self.lib.items)
         self.assertFalse(self.lib.events)
-        self.lib.process()
+        legacy_review(self.lib)
         key = memory.combine(self.lib, repeat)
         self.assertEqual(self.lib.items[key]["state"], "suggested")
         self.assertEqual(len(self.lib.items[key]["evidence"]), 2)
         self.assertFalse(self.lib.proposals)
         self.lib.undo(self.lib.history()[0]["seq"])
-        self.assertEqual(len(self.lib.proposals), 2)
+        self.assertEqual(len(self.lib.proposals), 1)
         self.assertFalse(self.lib.items)
 
     def test_dismissed_pair_stays_hidden(self):

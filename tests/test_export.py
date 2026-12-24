@@ -35,7 +35,8 @@ class ExportTests(unittest.TestCase):
         self.store.db.execute("UPDATE sources SET path=?, deleted=1",
                               (str(self.approved / "moved.md"),))
         self.store.db.commit()
-        self.library.process()
+        self.library.queue_local(second, [dict(title="Add subtitles for games", kind="idea", state="suggested",
+                                              project_id=None, quote=suggestion)])
         proposal, = self.library.proposals
         project = self.library.project("../<script>project</script>", description=body)
         item = self.library.manual("[idea](javascript:alert(1))", "idea", "open", project,

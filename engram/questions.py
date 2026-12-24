@@ -5,7 +5,7 @@ from datetime import date, timedelta
 import re
 import sqlite3
 
-from . import answer_model, ask_retrieval, intelligence, model_settings
+from . import answer_model, ask_retrieval, intelligence, local_model, model_settings
 from .library import Library
 from .local_model import ModelError
 from .store import Store
@@ -41,13 +41,16 @@ def result(error="", sources=None, claims=None, generation_model=None):
     return data
 
 
-def _semantic_hits(path, question, followups, settings, cancelled):
+def _semantic_hits(path, question, followups, settings, cancelled, store):
     # Nomic has a shorter context than the chat model. Keep the latest request
     # and its topic in the search query without clipping the actual question.
     query = "\n".join((question, *followups))
     while model_settings.estimate_tokens(query) > _NOMIC_QUERY_BUDGET:
         query = answer_model._clip_history(query, len(query) * 3 // 4)
-    hits = intelligence.lookup(path, query)
+    epoch = store.ai_epoch()
+    if not store.ai_text(query):
+        return []
+    hits = intelligence.lookup(path, query, store.path, epoch)
     if (not hits or hits[0][2] >= 0.67 or (cancelled and cancelled.is_set())
             or not ask_retrieval._safe(question) or ask_retrieval.is_followup(question)):
         return hits
@@ -55,8 +58,8 @@ def _semantic_hits(path, question, followups, settings, cancelled):
     # once, keeping all filters, speaker cues and lexical terms in the original.
     try:
         translated = answer_model.translated_query(question, settings)
-        if translated and translated != question and not (cancelled and cancelled.is_set()):
-            other = intelligence.lookup(path, translated)
+        if translated and translated != question and store.ai_text(translated) and not (cancelled and cancelled.is_set()):
+            other = intelligence.lookup(path, translated, store.path, epoch)
             best = {}
             for key, offset, similarity in hits + other:
                 best[key, offset] = max(best.get((key, offset), -1), similarity)
@@ -69,6 +72,26 @@ def _semantic_hits(path, question, followups, settings, cancelled):
 
 def respond(database, question, project=None, since="", until="", history=(), cancelled=None):
     """Retrieve on an independent read snapshot and release it before generation."""
+    with closing(Store.reader(database)) as guard:
+        epoch = guard.ai_epoch()
+        settings = model_settings.Settings.from_store(guard)
+
+        def current():
+            return (not (cancelled and cancelled.is_set()) and guard.ai_available()
+                    and guard.ai_epoch() == epoch and model_settings.Settings.from_store(guard) == settings)
+
+        if not current() or not guard.ai_text(question) or not ask_retrieval._safe(question):
+            return result("AI is paused or this question includes excluded text.")
+        history = [(q, a) for q, a in history if guard.ai_text(q) and guard.ai_text(a)
+                   and ask_retrieval._safe(q) and ask_retrieval._safe(a)]
+        with local_model.request_guard(current):
+            response = _respond(database, question, project, since, until, history, cancelled)
+        if not current():
+            return result("The library changed. Ask again to use the current evidence.")
+        return response
+
+
+def _respond(database, question, project, since, until, history, cancelled):
     question = question.strip()
     if not question:
         return result("Enter a question.")
@@ -103,7 +126,7 @@ def respond(database, question, project=None, since="", until="", history=(), ca
         hits = []
         if path.is_file():
             try:
-                hits = _semantic_hits(path, question, plan.followups, settings, cancelled)
+                hits = _semantic_hits(path, question, plan.followups, settings, cancelled, store)
             except (sqlite3.Error, ModelError, OSError):
                 pass  # Lexical search remains available without the sidecar.
         if cancelled and cancelled.is_set():
@@ -119,12 +142,13 @@ def respond(database, question, project=None, since="", until="", history=(), ca
     if cancelled and cancelled.is_set():
         return result()
     try:
-        claims = answer_model.answer(question, sources, history, settings=settings, plan=plan)
+        claims = answer_model.answer(question, sources, history, settings=settings, plan=plan, verify=True)
     except answer_model.ContextLimit:
         return result(f"{_CONTEXT_ERROR} Matching passages are below.", sources, generation_model=settings.model)
     except ModelError:
-        return result(f"Local answer unavailable. Check Ollama and {settings.model}. Matching passages are below.",
-                      sources, generation_model=settings.model)
+        return dict(result(f"Local answer unavailable. Check Ollama and {settings.model}. Matching passages are below.",
+                           sources, generation_model=settings.model), generation_available=False)
     if not claims:
-        return result("I couldn't verify an answer from these passages.", sources, generation_model=settings.model)
-    return result(sources=sources, claims=claims, generation_model=settings.model)
+        return dict(result("I couldn't verify an answer from these passages.", sources,
+                           generation_model=settings.model), generation_available=True)
+    return dict(result(sources=sources, claims=claims, generation_model=settings.model), generation_available=True)

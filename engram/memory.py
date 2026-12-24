@@ -1,20 +1,16 @@
 """Derived comparisons of user passages and reviewed items. No automatic merges."""
 from contextlib import closing
 from collections import defaultdict
-import re
 
-from .intelligence import vector_path
-from .interpret import _passages, propose
+from .interpret import _passages
 from .library import Library
-from .pairs import candidate_pairs
-from .patterns import classify
 from .search import fold
-from .store import Store, digest, sensitive, uid
+from .store import Store, digest, uid
 from .threads import thread_label
 
 
 def facts(library):
-    items = library.items
+    """Collect reviewed items and eligible literal excerpts for Connections."""
     connections = defaultdict(list)
     result = []
     dates = {}
@@ -22,67 +18,71 @@ def facts(library):
         if event["seq"] not in library.disabled:
             for key in event["data"].get("items", {}):
                 dates[key] = event["at"]
-    for key, item in items.items():
+    for key, item in library.items.items():
+        if not library.safe_item(item):
+            continue
         for proof in item["evidence"]:
-            connections[proof["revision_id"]].append((proof["quote"], item))
-        if not sensitive(item["title"]):
-            result.append(dict(key="i:" + key, vector_key="i:" + key, offset=0, item_id=key,
-                               label="Reviewed item", text=item["title"], revision_id=None,
-                               kind=item["kind"], state=item["state"], project_id=item["project_id"],
-                               written=max((ev["written"] for ev in item["evidence"]), default=dates.get(key, ""))))
-    projects = list(library.projects.values())
-    names = [(p["id"], re.compile(r"(?<!\w)" + re.escape(fold(name)) + r"(?!\w)"))
-             for p in projects for name in [p["name"], *p["aliases"]] if name.strip()]
-    for row in library.store.db.execute("""SELECT id,origin,body,written FROM revisions
+            connections[proof["revision_id"]].append((proof, item))
+        result.append(dict(key="i:" + key, vector_key="i:" + key, offset=0, item_id=key,
+                           label="Reviewed item", text=item["title"], revision_id=None,
+                           kind=item["kind"], state=item["state"], project_id=item["project_id"],
+                           written=max((ev["written"] for ev in item["evidence"]), default=dates.get(key, ""))))
+    for row in library.store.db.execute("""SELECT id,origin,written FROM revisions
                                          WHERE speaker='user' AND warning=0 ORDER BY rowid"""):
         rid = row["id"]
-        start = 0
-        for text in _passages(row["body"]):
-            offset = row["body"].find(text, start)
-            if offset < 0:
-                continue
-            start = offset + len(text)
-            if not 6 <= len(text) <= 1200 or digest(text.strip()) in library.rejected:
-                continue
-            owners = {i["id"]: i for quote, i in connections.get(rid, ()) if text in quote}
-            item = next(iter(owners.values())) if len(owners) == 1 else None
-            hint = next(iter(propose(text, [])), {})
-            normalized = fold(text)
-            matches = {pid for pid, name in names if name.search(normalized)}
-            pid = item["project_id"] if item else (next(iter(matches)) if len(matches) == 1 else None)
-            result.append(dict(key=f"r:{rid}:{offset}", vector_key="r:" + rid, offset=offset, revision_id=rid,
-                               label=thread_label(row["origin"]), text=text, item_id=item["id"] if item else None,
-                               ambiguous=len(owners) > 1,
-                               kind=hint.get("kind", "note"), state=hint.get("state", "mentioned"),
-                               written=row["written"], project_id=pid))
-    result.sort(key=lambda row: row["written"])
-    return result
+        for start, segment in library.store.ai_segments(rid):
+            cursor = 0
+            for text in _passages(segment):
+                pos = segment.index(text, cursor)
+                cursor = pos + len(text)
+                if not 6 <= len(text) <= 1200:
+                    continue
+                owners = {i["id"]: i for e, i in connections.get(rid, ())
+                          if text == e["quote"] or e.get("start", -1) == start + pos}
+                item = next(iter(owners.values())) if len(owners) == 1 else None
+                offset = start + pos
+                result.append(dict(key=f"r:{rid}:{offset}", vector_key="r:" + rid, offset=offset,
+                                   revision_id=rid, label=thread_label(row["origin"]), text=text,
+                                   item_id=item["id"] if item else None, ambiguous=len(owners) > 1,
+                                   kind=item["kind"] if item else "note", state=item["state"] if item else "mentioned",
+                                   written=row["written"], project_id=item["project_id"] if item else None))
+    return sorted(result, key=lambda row: (row["written"], row["key"]))
 
 
 def analyze(database):
+    """Show established links and repeated literal text from independent sources."""
     with closing(Store.reader(database)) as store:
         store.db.execute("BEGIN")
-        rows = facts(Library(store))
+        library = Library(store)
+        rows = facts(library)
         ignored = set(store.get("hidden_comparisons", []))
-        path = vector_path(store)
+        graph = list(r for r in library.relationships.values() if library.safe_relation(r))
     matches = []
-    for i, j, cosine in candidate_pairs(rows, path):
-        a, b = rows[i], rows[j]
-        if a["revision_id"] and a["revision_id"] == b["revision_id"]:
+    reviewed = {r["item_id"]: r for r in rows if r["revision_id"] is None}
+    for link in graph:
+        left, right = reviewed.get(link["source_id"]), reviewed.get(link["target_id"])
+        if not left or not right or link["id"] in ignored:
             continue
-        if a["item_id"] and a["item_id"] == b["item_id"] and not (a["revision_id"] and b["revision_id"]):
-            continue
-        match = classify(a, b, cosine)
-        if not match:
-            continue
-        kind, reason = match
-        if kind == "repeat" and a["item_id"] and a["item_id"] == b["item_id"]:
-            continue
-        fingerprint = digest(repr((kind, sorted((r["key"], r["text"], r["state"]) for r in (a, b)))))
-        if fingerprint not in ignored:
-            matches.append(dict(id=fingerprint, kind=kind, reason=reason, left=a, right=b))
-    return sorted(matches, key=lambda m: m["right"]["written"], reverse=True)
+        left, right = sorted((left, right), key=lambda row: row["written"])
+        kind = "conflict" if link["type"] == "supersedes" else "connection"
+        matches.append(dict(id=link["id"], kind=kind, left=left, right=right, relationship=link["type"],
+                            reason="Recorded relationship: " + link["type"].replace("_", " ")))
 
+    literal = defaultdict(list)
+    for row in rows:
+        text = fold(row["text"])
+        for older in literal[text][-4:]:
+            if (older["revision_id"] == row["revision_id"] or row["item_id"]
+                    and row["item_id"] == older["item_id"]):
+                continue
+            if older["project_id"] and row["project_id"] and older["project_id"] != row["project_id"]:
+                continue
+            key = digest(repr(("repeat", older["key"], row["key"], text)))
+            if key not in ignored:
+                matches.append(dict(id=key, kind="repeat", left=older, right=row,
+                                    reason="The two records contain the same wording."))
+        literal[text].append(row)
+    return sorted(matches, key=lambda m: m["right"]["written"], reverse=True)
 
 def hide(library, finding):
     previous = set(library.store.get("hidden_comparisons", []))
@@ -122,7 +122,9 @@ def combine(library, finding):
     for row in (a, b):
         if not row["revision_id"] or row["item_id"]:
             continue
-        proof = library._evidence(row["revision_id"], row["text"])
+        proof = library._evidence(row["revision_id"], row["text"], start=row["offset"])
+        if not library.eligible_proof(proof):
+            raise ValueError("This passage is no longer available. Refresh Connections.")
         if proof not in item["evidence"]:
             item["evidence"].append(proof)
     item["evidence"].sort(key=lambda ev: ev["written"])

@@ -131,8 +131,12 @@ def _git_reference(row):
 
 def _revision_label(library, row):
     if _git_reference(row):
-        project = library.projects.get(row["root"].removeprefix("project:"))
-        return f"{project['name']} / Git commit" if project else "Git commit"
+        pid = row["root"].removeprefix("project:")
+        project = library.projects.get(pid)
+        reachable = library.store.get("observed-head:" + pid)
+        old = reachable is not None and row["origin"].rsplit("/", 1)[1] not in reachable
+        label = f"{project['name']} / Git commit" if project else "Git commit"
+        return label + (" · Historical checkout" if old else "")
     return unquote(thread_label(row["origin"]))
 
 
@@ -160,12 +164,29 @@ def _browse(library, project, since, until, commits):
                 break
 
 
-def _ranked_rows(library, query, project, since, until, semantic, broad, commits):
+def _raw_rows(library, query, project, since, until, semantic, broad, commits):
     if query and not commits:
         yield from search_results(library, query, project=project, since=since, until=until,
                                   semantic=semantic, limit=120)
     if broad or commits:
         yield from _browse(library, project, since, until, commits)
+
+
+def _ranked_rows(library, *args):
+    """Split before expanding context. No synthetic join can become a citation."""
+    segments = {}
+    for row in _raw_rows(library, *args):
+        if row.get("card"):
+            continue
+        rid = row["id"]
+        if rid not in segments:
+            segments[rid] = library.store.ai_segments(rid)
+        left = row["offset"]
+        right = left + len(row["passage"])
+        for start, body in segments[rid]:
+            lo, hi = max(left, start) - start, min(right - start, len(body))
+            if lo < hi and body[lo:hi].strip():
+                yield dict(row, body=body, passage=body[lo:hi], offset=lo)
 
 
 def _topic(text, has_range=False):
@@ -200,7 +221,8 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
              excerpt_limit=_MAX_TEXT, followups=None) -> list[dict]:
     """Return up to ten source excerpts using current cards and saved revisions."""
     normalized = fold(question).strip()
-    if not normalized or not _safe(question) or (project and project not in library.projects):
+    store = library.store
+    if not normalized or not _safe(question) or not store.ai_text(question) or (project and project not in library.projects):
         return []
 
     has_range = bool(since or until)
@@ -260,15 +282,34 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
             evidence[entry["revision_id"]].append((kid, item, entry["quote"]))
 
     candidates = []
-    revision_safety = {}
 
     def add(source, relevance, group):
-        if source["text"] and _safe(source["label"]):
+        proof = []
+        if source["revision_id"] and not store.ai_text(source["text"]):
+            for start, body in store.ai_segments(source["revision_id"]):
+                if source["text"] in body:
+                    pos = start + body.index(source["text"])
+                    proof.append(dict(revision_id=source["revision_id"], quote=source["text"],
+                                      start=pos, end=pos + len(source["text"])))
+        if (source["text"] and _safe(source["label"]) and store.ai_text(source["label"])
+                and store.ai_text(source["text"], evidence=proof)):
             candidates.append((relevance, source["written"], group, source))
 
     revision_query = """SELECT r.*,s.path,s.root,s.deleted FROM revisions r
                         JOIN sources s ON s.id=r.source_id WHERE r.id=?"""
-    for key, title, pid, body in cards(library):
+    related = {}
+    superseded = {r["target_id"] for r in library.relationships.values()
+                  if r["type"] == "supersedes" and library.safe_relation(r)}
+    card_rows = list(cards(library))
+    for key, title, pid, body in card_rows:
+        if not key.startswith("i:") or (project and pid != project) or not store.ai_text(body):
+            continue
+        if match(body) < 0.8 and key not in vector_matches:
+            continue
+        ident = key[2:]
+        for edge, other in library.neighbors(ident):
+            related[other["id"]] = edge["type"]
+    for key, title, pid, body in card_rows:
         if commits or (project and pid != project) or (context and focus and pid not in focus) or not _safe(body):
             continue
         kind, ident = key.split(":", 1)
@@ -279,11 +320,20 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
         topical_match = score(topical_terms, body) if named and topical_terms else matching
         if kind == "p" and topical_terms and topical_match < 0.8 and key not in vector_matches:
             continue
-        if not (topical_match >= 0.8 or direct or (pid in focus and broad) or key in vector_matches):
+        if not (topical_match >= 0.8 or direct or (pid in focus and broad) or key in vector_matches or ident in related):
             continue
         title_boost = 3 if direct and (kind == "i" or not topical_terms) else 0
         relevance = matching + title_boost + (0.8 if pid in focus else 0) + vector_matches.get(key, 0)
         label = ("Project" if kind == "p" else "Item") + " / " + title
+        if kind == "i":
+            item = library.items[ident]
+            state = "superseded" if ident in superseded else item["state"]
+            label += f" · {item['kind']} · {state}"
+            if item.get("assessment") == "likely_complete":
+                label += " · Likely complete (unverified)"
+            if ident in related:
+                label += " · " + related[ident]
+                relevance += 1
         if not since and not until and not (recent and not current_terms and not direct):
             add(_source(label, excerpt(body, query, excerpt_limit), "project" if kind == "p" else "item",
                         project_id=pid, item_id=ident if kind == "i" else None), relevance, key)
@@ -291,7 +341,8 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
             for entry in library.items[ident]["evidence"]:
                 rid, quote = entry["revision_id"], entry["quote"]
                 row = library.store.db.execute(revision_query, (rid,)).fetchone()
-                if row and _revision_ok(row, since, until) and quote in row["body"]:
+                if (row and _revision_ok(row, since, until)
+                        and any(quote in text for _, text in store.ai_segments(rid))):
                     origin = _revision_label(library, row)
                     add(_source(f"{label} / {origin}", excerpt(quote, query, excerpt_limit), row["speaker"],
                                 row["written"], rid, pid, ident),
@@ -302,9 +353,7 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
         if row.get("card"):
             continue
         rid = row["id"]
-        if rid not in revision_safety:
-            revision_safety[rid] = _revision_ok(row, since, until)
-        if not revision_safety[rid]:
+        if not _revision_ok(row, since, until):
             continue
         links = evidence.get(rid, [])
         link = max(links, key=lambda entry: (
@@ -337,6 +386,8 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
         relevance = matching + 2 * similarity + (1 if pid in focus else 0) + (row["speaker"] == role)
         if role and row["speaker"] != role:
             relevance *= 0.6
+        if associated_item in superseded:
+            origin += " · Superseded decision"
         add(_source(origin, source_text, row["speaker"], row["written"], rid, pid, associated_item),
             relevance, row["source_id"])
 

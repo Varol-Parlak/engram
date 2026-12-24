@@ -9,7 +9,7 @@ import sys
 from .library import Library
 from .search import fold
 from .store import Store, sensitive
-from .views import generate
+from .views import generate_library
 
 
 def local_projects(parent):
@@ -78,7 +78,7 @@ def import_projects(library, parent, entries=None):
             pid = matches[0]["id"]
             result["existing"] += 1
         else:
-            summary = entry.get("description") or description(doc)
+            summary = entry.get("description") or ""
             pid = library.project(name, summary, aliases)
             result["created"] += 1
         if doc and doc[1].strip():
@@ -100,7 +100,7 @@ def main():
     try:
         library = Library(store)
         print(import_projects(library, args.directory, entries))
-        generate(args.home / "Views", library.projects, library.items)
+        generate_library(args.home / "Views", library)
     finally:
         store.close()
 

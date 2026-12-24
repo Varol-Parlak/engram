@@ -34,7 +34,7 @@ def _json(path: Path, data) -> None:
     _write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
-def _write_snapshot(folder: Path, library, sources, revisions) -> None:
+def _write_snapshot(folder: Path, library, sources, revisions, messages, heads, exclusions, permissions) -> None:
     originals = folder / "Originals"
     originals.mkdir()
     metadata = []
@@ -43,18 +43,22 @@ def _write_snapshot(folder: Path, library, sources, revisions) -> None:
         fields = dict(revision)
         _write(folder / body_file, fields.pop("body"))
         metadata.append(dict(fields, body_file=body_file))
-    _json(folder / "revisions.json", dict(sources=sources, revisions=metadata))
+    _json(folder / "revisions.json", dict(sources=sources, revisions=metadata,
+                                         messages=messages, conversation_heads=heads))
     _json(folder / "library.json", dict(projects=library.projects, items=library.items,
-                                      pending_reviews=library.proposals))
+                                      pending_reviews=library.proposals,
+                                      relationships=getattr(library, "relationships", {})))
     _json(folder / "changes.json", dict(events=library.events,
                                       disabled_event_sequences=sorted(library.disabled)))
-    views.generate(folder / "Views", library.projects, library.items)
-    _write(folder / "README.txt", """Engram library export, format 1
+    _json(folder / "privacy.json", dict(excluded_spans=exclusions, permissions=permissions))
+    views.generate_library(folder / "Views", library)
+    _write(folder / "README.txt", """Engram library export, format 2
 
 Originals contains the exact UTF-8 text of each saved revision.
-revisions.json maps those files to revision IDs and source metadata.
-library.json contains projects, items, pending reviews and their evidence.
+revisions.json maps those files to source, revision and conversation identities.
+library.json contains projects, items, relationships, pending reviews and evidence.
 changes.json contains the recorded changes, including undone actions.
+privacy.json records AI exclusions, which do not redact the exported archive.
 Views contains generated Markdown for accepted projects and ideas.
 """)
 
@@ -70,6 +74,11 @@ def export_library(library: Library, parent: Path) -> Path:
         snapshot = Library(store)
         sources = [dict(row) for row in store.db.execute("SELECT * FROM sources ORDER BY rowid")]
         revisions = store.db.execute("SELECT * FROM revisions ORDER BY rowid").fetchall()
+        messages = [dict(row) for row in store.db.execute("SELECT * FROM message_metadata ORDER BY source_id")]
+        heads = dict(store.db.execute("SELECT * FROM conversation_heads ORDER BY conversation_id"))
+        exclusions = [dict(row) for row in store.db.execute("SELECT * FROM privacy_spans ORDER BY revision_id,start,end")]
+        permissions = [dict(row) for row in store.db.execute(
+            "SELECT * FROM privacy_permissions ORDER BY revision_id,start,end")]
     finally:
         store.db.execute("RELEASE engram_export")
 
@@ -79,7 +88,7 @@ def export_library(library: Library, parent: Path) -> Path:
     prefix = ".engram-export-" if staging else "Engram-export-"
     folder = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
     try:
-        _write_snapshot(folder, snapshot, sources, revisions)
+        _write_snapshot(folder, snapshot, sources, revisions, messages, heads, exclusions, permissions)
         if staging:
             target = parent / f"Engram-export-{uuid4().hex}"
             folder.rename(target)

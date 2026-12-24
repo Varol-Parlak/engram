@@ -107,6 +107,10 @@ class Ask(ttk.Frame):
         return self.project_ids[index] if index >= 0 else None
 
     def refresh(self):
+        epoch = self.app.store.ai_epoch()
+        if getattr(self, "_epoch", epoch) != epoch:
+            self.clear()
+        self._epoch = epoch
         selected = self._project_id()
         projects = sorted(self.app.library.projects.items(), key=lambda item: (item[1]["name"].casefold(), item[0]))
         self.project_ids = [None, *(key for key, _ in projects)]
@@ -169,6 +173,10 @@ class Ask(ttk.Frame):
             self.status.set("Scope changed. Start a new conversation.")
 
     def _submit(self, _event=None):
+        if self._epoch != self.app.store.ai_epoch():
+            self.refresh()
+            self.status.set("Evidence changed. Enter a new question.")
+            return "break"
         question = self.query.get().strip()
         if self._busy() or not question:
             return "break"
@@ -203,6 +211,9 @@ class Ask(ttk.Frame):
         self._update_controls()
 
     def receive(self, result):
+        if self._epoch != self.app.store.ai_epoch():
+            self.refresh()
+            return
         if not self._busy():
             return
         question, self.pending = self.pending, None
@@ -240,6 +251,8 @@ class Ask(ttk.Frame):
             if 1 <= number <= len(sources):
                 self._add_citation(number, sources[number - 1], claim["quote"])
             self.transcript.insert("end", "\n")
+            if claim.get("missing"):
+                self.transcript.insert("end", claim["missing"] + "\n")
         if not answers:
             self.transcript.insert("end", "I couldn't find enough evidence to answer this question.\n")
             for number, source in enumerate(sources, 1):

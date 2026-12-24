@@ -1,5 +1,6 @@
 """Read a single approved project parent off the UI thread. Apply changes in short batches."""
 from dataclasses import dataclass, field
+import json
 import os
 from pathlib import Path
 
@@ -25,6 +26,7 @@ class Scan:
     created: int = 0
     documents: int = 0
     commits: int = 0
+    changed_heads: int = 0
 
 
 def discover(root, exclusions, stopped=None):
@@ -80,15 +82,31 @@ def apply_updates(library, scan):
             if matches:
                 pid = matches[0]["id"]
             else:
-                pid = library.project(folder.name, catalog.description(doc))
+                # A README is revision evidence. Never copy it into a permanent user field.
+                pid = library.project(folder.name)
                 scan.created += 1
             store.set(token, pid)
         if pid not in library.projects:
             continue
         root = "project:" + pid
+        observed = [entry["sha"] for entry in commits]
+        key = "observed-head:" + pid
+        previous = store.get(key)
+        # Initial snapshots provide context. Reassess only after a bound project with open work changes.
+        assess = previous is not None and any(item["project_id"] == pid and item["kind"] == "task"
+                                               and item["state"] == "open" for item in library.items.values())
+        head = None
+        if assess and previous and observed and observed[0] not in previous and previous[0] in observed:
+            if not store.db.execute("SELECT 1 FROM sources WHERE path=?", (f"git://{pid}/{observed[0]}",)).fetchone():
+                head = observed[0]
+
+        def save_head(db):
+            db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, json.dumps(observed)))
+
         if doc and doc[1].strip():
             path, body, written = doc
-            if store.capture(path, body, root=root, speaker="reference", written=written):
+            if store.capture(path, body, root=root, speaker="reference", written=written,
+                             assess_reference=assess and head is None):
                 scan.documents += 1
         yield
         for commit in reversed(commits):
@@ -100,6 +118,11 @@ def apply_updates(library, scan):
                 continue
             body = f"{sha[:12]} {commit['subject']}"
             if store.capture(path, body, root=root, speaker="reference",
-                             written=commit["written"], uncertain=False):
+                             written=commit["written"], uncertain=False, assess_reference=sha == head,
+                             on_capture=save_head if sha == head else None):
                 scan.commits += 1
             yield
+        if pid in library.projects and previous != observed:
+            if store.get(key) != observed:
+                store.set(key, observed)
+            scan.changed_heads += 1

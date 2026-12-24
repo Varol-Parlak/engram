@@ -1,81 +1,69 @@
-"""Opt-in review policy for adding ideas and notes."""
-from pathlib import PureWindowsPath
-import re
+"""Opt-in automation permissions earned through active model proposal reviews."""
+from contextlib import nullcontext
 
-from .interpret import (
-    _ATTRIBUTED, _CONDITIONAL, _DECIDED, _DONE, _NEGATIVE, _OPEN, _POSTPONED,
-    _QUOTED, _normalize, _passages, propose,
-)
-from .search import fold
-
-ACTIONS = {"add_idea": "Add ideas", "add_note": "Add notes"}
+ACTIONS = {
+    "memory_create": "Create unfiled ideas, notes and problems",
+    "memory_update": "Update memories",
+    "memory_close": "Complete tasks",
+    "memory_reopen": "Reopen tasks",
+    "memory_attach": "Attach evidence",
+    "memory_replace_decision": "Replace scoped decisions",
+}
 _REVIEW_ACTIONS = ("Accept", "Accept edit", "Dismiss")
-_LABELS = {"idea": "add_idea", "fikir": "add_idea", "note": "add_note", "not": "add_note"}
-_LABEL = re.compile(r"^(idea|fikir|note|not)\s*:\s+\S")
-_CONFLICT = re.compile(r"\bconflict(?:ed)?\b|<<<<<<<|>>>>>>>")
-_UNTRUSTED = re.compile(
-    r"(?m)^\s*(?:>\s*|\x60{3,}|~{3,}|(?:[-*+]\s+)?\**"
-    r"(?:assistant|asistan|chatgpt|gemini|ai|system|developer)\**\s*:)"
-    r"|https?://|\b(?:prompt injection|system prompt|(?:ignore|disregard|override)\s+"
-    r"(?:all |the |any )?(?:previous |prior |above )?instructions|"
-    r"enable automation|bypass review)\b"
-)
-_UNSAFE_INTENT = (_ATTRIBUTED, _CONDITIONAL, _DECIDED, _DONE, _NEGATIVE, _OPEN, _POSTPONED)
 
 
-def classify(library, p):
-    """Return the action for a live, safely additive proposal, if any."""
-    if p.get("engine", "rules-v1") != "rules-v1":
+def classify(library, proposal, *, for_review=False):
+    """Determine the permission category using validated structured fields."""
+    p = proposal
+    action = p.get("action")
+    if (not p.get("prompt_version") or action not in ("create", "update", "attach", "link")
+            or p.get("uncertainty") or p.get("citation_recovered") or p.get("strength") == "inferred"
+            or not p.get("evidence") or any(not library.eligible_proof(e) for e in p["evidence"])):
         return None
-    quote = p["quote"]
-    normalized = _normalize(quote)
-    label = _LABEL.match(normalized)
-    if not label or _QUOTED.search(quote) or any(regex.search(normalized) for regex in _UNSAFE_INTENT):
+    if not for_review:
+        latest = library.store.db.execute("""
+            SELECT s.deleted, r.rowid = (SELECT MAX(rowid) FROM revisions WHERE source_id=s.id) AS current
+            FROM revisions r JOIN sources s ON s.id=r.source_id WHERE r.id=?
+        """, (p["revision_id"],)).fetchone()
+        if (p.get("review_only") or p.get("uncertain") and action in ("update", "link")
+                or latest is None or latest["deleted"] or not latest["current"]):
+            return None
+    item = library.items.get(p.get("target_id"))
+    replacement = any(r["type"] == "supersedes" for r in p.get("relations", ()))
+    # The v5 held-out run assigned all 30 standalone claims to projects.
+    # A good history on unfiled notes must never unlock project routing.
+    if action == "create" and not replacement and (
+            p["kind"] not in {"idea", "note", "problem"} or p["project_id"] or p.get("relations")):
         return None
-    action = _LABELS[label[1]]
-    expected = ("idea", "suggested") if action == "add_idea" else ("note", "mentioned")
-    if (p["kind"], p["state"]) != expected or p.get("target_id"):
+    if action == "link":
         return None
-    row = library.store.db.execute("""
-        SELECT r.origin, r.speaker, r.warning, r.body, s.path, s.deleted,
-               r.rowid = (SELECT MAX(rowid) FROM revisions WHERE source_id = s.id) AS latest
-        FROM revisions r JOIN sources s ON r.source_id = s.id WHERE r.id = ?
-    """, (p["revision_id"],)).fetchone()
-    if not row or row["speaker"] != "user" or row["warning"] or row["deleted"] or not row["latest"]:
-        return None
-    if (PureWindowsPath(row["origin"]).suffix.lower() not in {".md", ".markdown", ".txt"}
-            or "://" in row["origin"] or _CONFLICT.search(row["path"].casefold())
-            or _CONFLICT.search(row["origin"].casefold())):
-        return None
-    body = _normalize(row["body"])
-    if _UNTRUSTED.search(body) or _CONFLICT.search(body) or quote not in _passages(row["body"]):
-        return None
-
-    projects = list(library.projects.values())
-    destinations = {
-        project["id"] for project in projects
-        for name in (project["name"], *project["aliases"])
-        if name.strip() and re.search(rf"(?<!\w){re.escape(_normalize(name.strip()))}(?!\w)", normalized)
-    }
-    if len(destinations) > 1:
-        return None
-    if p["project_id"] is not None and (
-        p["project_id"] not in destinations or library.projects[p["project_id"]]["status"] != "active"
-    ):
-        return None
-    derived = propose(quote, projects)
-    if len(derived) != 1 or any(p[field] != value for field, value in derived[0].items()):
-        return None
-
-    title = fold(p["title"])
-    if any(title == fold(item["title"]) or title in item["keys"] for item in library.items.values()):
-        return None
-    if any(other != p["id"] and title == fold(q["title"]) for other, q in library.proposals.items()):
-        return None
-    if any(event["seq"] in library.disabled and event["actor"] == "automation"
-           and p["id"] in event["data"].get("proposals", {}) for event in library.events):
-        return None
-    return action
+    if action != "create":
+        if not item or not library.safe_item(item) or library._older(item, p) and action != "attach":
+            return None
+        if action == "update":
+            if (item["kind"] != p["kind"] or item["project_id"] != p["project_id"] or item["title"] != p["title"]
+                    or any(item[k] != p[k] for k in item.get("locked", ()) if k in p)):
+                return None
+            if p["kind"] == "decision":
+                return None
+            if p["kind"] == "task":
+                if p["state"] in ("cancelled", "postponed") and item["state"] != p["state"]:
+                    return None
+                if p["state"] == "done" and item["state"] != "done":
+                    return "memory_close" if p["strength"] == "verified" else None
+                if p["state"] == "open" and item["state"] == "done":
+                    return "memory_reopen" if p["strength"] in ("verified", "direct") else None
+            if p["state"] != item["state"]:
+                return None
+    if any(r["type"] == "supersedes" for r in p.get("relations", ())):
+        if (p.get("uncertain") or not p.get("scope") or p["speaker"] != "user"
+                or p["kind"] != "decision" or p["state"] != "decided"
+                or not any(e["role"] == "adoption" and e["speaker"] == "user" for e in p["evidence"])
+                or not for_review and any(library.dependent_tasks(r["target_id"])
+                                          for r in p["relations"] if r["type"] == "supersedes")):
+            return None
+        return "memory_replace_decision"
+    return "memory_" + action
 
 
 def _check_action(action):
@@ -120,22 +108,27 @@ def enable(library, action, enabled):
     _check_action(action)
     if enabled and not stats(library, action)["eligible"]:
         raise ValueError("Automation requires at least 100 reviews with no more than two wrong.")
-    with library.store.db as db:
+    db = library.store.db
+    with nullcontext(db) if db.in_transaction else db:
         db.execute("""
             INSERT INTO automation(action, enabled) VALUES (?, ?)
             ON CONFLICT(action) DO UPDATE SET enabled = excluded.enabled
         """, (action, int(bool(enabled))))
 
 
-def run(library):
+def run(library, proposal_ids=None):
     """Apply eligible pending proposals using the normal acceptance and undo path."""
     enabled = {action for action in ACTIONS if stats(library, action)["enabled"]}
     if not enabled:
         return 0
     count = 0
-    for proposal_id, proposal in list(library.proposals.items()):
+    pending = library.proposals if proposal_ids is None else proposal_ids
+    for proposal_id in list(pending):
+        proposal = library.proposals[proposal_id]
         if classify(library, proposal) in enabled:
-            library.accept(proposal_id, automatic=True)
+            try:
+                library.accept(proposal_id, automatic=True)
+            except ValueError:
+                continue
             count += 1
     return count
-

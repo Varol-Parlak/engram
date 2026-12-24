@@ -1,4 +1,4 @@
-"""Explain possible relationships between two chronological, user-authored facts."""
+"""Historical pair-scoring experiment. Unused by the desktop app and AI queue."""
 
 from dataclasses import dataclass
 import re

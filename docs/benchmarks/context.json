@@ -1,0 +1,207 @@
+{
+  "stage": "context",
+  "prompt": "f495a8faf3a0",
+  "dataset": "00c3947ddb83beda47d917a117a9e090ae18b82488cd2afe21cb40fc17a9a5ea",
+  "settings": {
+    "model": "qwen3.5:9b",
+    "num_ctx": 16384,
+    "num_batch": 128,
+    "temperature": 0.0,
+    "think": false
+  },
+  "digest": "56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+  "scores": {
+    "all": {
+      "notes": 12,
+      "expected": 12,
+      "proposed": 11,
+      "standalone": 1,
+      "routable": 11,
+      "assigned": 4,
+      "found": 11,
+      "correct_project": 4,
+      "false_assignment": 0,
+      "routed": 4,
+      "lifecycle": 3,
+      "exact": 0,
+      "action_create": 11,
+      "median": 1.723,
+      "p95": 3.926,
+      "precision_ci": [
+        0.7412,
+        1.0
+      ],
+      "recall_ci": [
+        0.6461,
+        0.9851
+      ],
+      "assignment_ci": [
+        0.5101,
+        1.0
+      ],
+      "lifecycle_ci": [
+        0.0975,
+        0.5657
+      ],
+      "exact_ci": [
+        0.0,
+        0.2425
+      ],
+      "standalone_error_ci": [
+        0.0,
+        0.7935
+      ],
+      "operations": {
+        "create": {
+          "proposed": 11,
+          "exact": 0,
+          "exact_ci": [
+            0.0,
+            0.2588
+          ]
+        }
+      }
+    },
+    "en": {
+      "notes": 6,
+      "expected": 7,
+      "proposed": 6,
+      "standalone": 0,
+      "routable": 7,
+      "assigned": 4,
+      "found": 6,
+      "correct_project": 4,
+      "false_assignment": 0,
+      "routed": 4,
+      "lifecycle": 2,
+      "exact": 0,
+      "action_create": 6,
+      "median": 1.74,
+      "p95": 3.926,
+      "precision_ci": [
+        0.6097,
+        1.0
+      ],
+      "recall_ci": [
+        0.4869,
+        0.9743
+      ],
+      "assignment_ci": [
+        0.5101,
+        1.0
+      ],
+      "lifecycle_ci": [
+        0.0968,
+        0.7
+      ],
+      "exact_ci": [
+        0.0,
+        0.3543
+      ],
+      "standalone_error_ci": null,
+      "operations": {
+        "create": {
+          "proposed": 6,
+          "exact": 0,
+          "exact_ci": [
+            0.0,
+            0.3903
+          ]
+        }
+      }
+    },
+    "tr": {
+      "notes": 4,
+      "expected": 3,
+      "proposed": 3,
+      "standalone": 1,
+      "routable": 2,
+      "assigned": 0,
+      "found": 3,
+      "correct_project": 0,
+      "false_assignment": 0,
+      "routed": 0,
+      "lifecycle": 1,
+      "exact": 0,
+      "action_create": 3,
+      "median": 1.769,
+      "p95": 1.96,
+      "precision_ci": [
+        0.4385,
+        1.0
+      ],
+      "recall_ci": [
+        0.4385,
+        1.0
+      ],
+      "assignment_ci": null,
+      "lifecycle_ci": [
+        0.0615,
+        0.7923
+      ],
+      "exact_ci": [
+        0.0,
+        0.5615
+      ],
+      "standalone_error_ci": [
+        0.0,
+        0.7935
+      ],
+      "operations": {
+        "create": {
+          "proposed": 3,
+          "exact": 0,
+          "exact_ci": [
+            0.0,
+            0.5615
+          ]
+        }
+      }
+    },
+    "mixed": {
+      "notes": 2,
+      "expected": 2,
+      "proposed": 2,
+      "standalone": 0,
+      "routable": 2,
+      "assigned": 0,
+      "found": 2,
+      "correct_project": 0,
+      "false_assignment": 0,
+      "routed": 0,
+      "lifecycle": 0,
+      "exact": 0,
+      "action_create": 2,
+      "median": 1.697,
+      "p95": 1.738,
+      "precision_ci": [
+        0.3424,
+        1.0
+      ],
+      "recall_ci": [
+        0.3424,
+        1.0
+      ],
+      "assignment_ci": null,
+      "lifecycle_ci": [
+        0.0,
+        0.6576
+      ],
+      "exact_ci": [
+        0.0,
+        0.6576
+      ],
+      "standalone_error_ci": null,
+      "operations": {
+        "create": {
+          "proposed": 2,
+          "exact": 0,
+          "exact_ci": [
+            0.0,
+            0.6576
+          ]
+        }
+      }
+    }
+  }
+}

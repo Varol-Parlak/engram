@@ -13,7 +13,7 @@ from uuid import uuid4
 CHUNK_SIZE = 1400
 CHUNK_OVERLAP = 200
 BATCH_SIZE = 16
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 
 
 def _chunk_offsets(body):
@@ -39,7 +39,9 @@ def _normalized_blob(vector):
     return struct.pack(f"<{len(vector)}f", *(value / norm for value in vector))
 
 
-def _embed_batch(model, texts):
+def _embed_batch(model, texts, guard=None):
+    if guard is not None and not guard():
+        raise ValueError("Privacy settings changed during indexing")
     try:
         vectors = model.embed(texts)
         if len(vectors) != len(texts):
@@ -49,7 +51,9 @@ def _embed_batch(model, texts):
     except model.ModelError:
         if len(texts) > 1:
             midpoint = len(texts) // 2
-            return _embed_batch(model, texts[:midpoint]) + _embed_batch(model, texts[midpoint:])
+            return _embed_batch(model, texts[:midpoint], guard) + _embed_batch(model, texts[midpoint:], guard)
+        if guard is not None and not guard():
+            raise ValueError("Privacy settings changed during indexing")
         try:
             vectors = model.embed(texts)
             if len(vectors) != 1:
@@ -125,37 +129,50 @@ class VectorIndex:
                 self.db.executemany("INSERT INTO chunks (key, offset) VALUES (?, ?)",
                                     ((key, offset) for offset in _chunk_offsets(load(key))))
 
-    def embed_pending(self, load, limit):
+    def embed_pending(self, load, limit, *, guard=None):
         from . import local_model
 
         pending = self.db.execute("""
-            SELECT c.key, c.offset, r.generation FROM chunks c JOIN records r USING (key)
+            SELECT c.key, c.offset, r.generation, r.digest FROM chunks c JOIN records r USING (key)
             WHERE c.vector IS NULL AND c.failed=0 ORDER BY c.key, c.offset LIMIT ?
         """, (-1 if limit is None else max(0, limit),)).fetchall()
         for start in range(0, len(pending), BATCH_SIZE):
             batch = pending[start:start + BATCH_SIZE]
-            texts = [load(key)[offset:offset + CHUNK_SIZE] for key, offset, _ in batch]
-            vectors = _embed_batch(local_model, texts)
+            rows, texts = [], []
+            for key, offset, generation, expected in batch:
+                body = load(key)
+                if hashlib.sha256(body.encode("utf-8")).hexdigest() != expected:
+                    continue
+                rows.append((key, offset, generation))
+                texts.append(body[offset:offset + CHUNK_SIZE])
+            if not texts:
+                continue
+            if guard is not None and not guard():
+                raise ValueError("Privacy settings changed during indexing")
+            vectors = _embed_batch(local_model, texts, guard)
+            if guard is not None and not guard():
+                raise ValueError("Privacy settings changed during indexing")
             with self.db:
                 self.db.executemany("""
                     UPDATE chunks SET vector=?, failed=?
                     WHERE key=? AND offset=? AND vector IS NULL AND failed=0
                     AND EXISTS (SELECT 1 FROM records WHERE key=chunks.key AND generation=?)
-                """, ((vector, vector is None, *row) for row, vector in zip(batch, vectors)))
+                """, ((vector, vector is None, *row) for row, vector in zip(rows, vectors)))
 
         total, indexed, failed = self.db.execute("""
             SELECT COUNT(*), COUNT(vector), COALESCE(SUM(failed), 0) FROM chunks
         """).fetchone()
         return {"total": total, "indexed": indexed, "pending": total - indexed - failed, "failed": failed}
 
-    def search(self, query: str, limit: int = 100) -> list[tuple[str, int, float]]:
+    def search(self, query: str, limit: int = 100, *, allowed=None, guard=None) -> list[tuple[str, int, float]]:
         from . import local_model
+        from .store import sensitive
 
-        if limit <= 0 or not query.strip():
+        if limit <= 0 or not query.strip() or sensitive(query) or (guard is not None and not guard()):
             return []
         signature = _signature(local_model)
         eligible = """
-            FROM chunks WHERE vector IS NOT NULL AND
+            FROM chunks JOIN records USING(key) WHERE vector IS NOT NULL AND
             (SELECT value FROM properties WHERE name='signature')=?
         """
         if not self.db.execute("SELECT 1 " + eligible + " LIMIT 1", (signature,)).fetchone():
@@ -170,19 +187,24 @@ class VectorIndex:
             raise local_model.ModelError("Invalid query embedding") from error
         layout = struct.Struct(f"<{len(vector)}f")
         query_vector = layout.unpack(query_blob)
-        rows = self.db.execute("SELECT key, offset, vector " + eligible + " ORDER BY key, offset", (signature,))
+        rows = self.db.execute("SELECT key, offset, vector, digest " + eligible + " ORDER BY key, offset", (signature,))
 
         def matches():
-            for key, offset, blob in rows:
-                if len(blob) == layout.size:
+            for key, offset, blob, checksum in rows:
+                if len(blob) == layout.size and (allowed is None or allowed(key, checksum)):
                     score = math.sumprod(query_vector, layout.unpack(blob))
                     yield key, offset, max(-1.0, min(1.0, score))
 
-        return heapq.nlargest(limit, matches(), key=lambda match: match[2])
+        result = heapq.nlargest(limit, matches(), key=lambda match: match[2])
+        return result if guard is None or guard() else []
 
     def remove(self, keys: Iterable[str]):
         with self.db:
             self.db.executemany("DELETE FROM records WHERE key=?", ((key,) for key in keys))
+
+    def prune(self, allowed):
+        self.remove(key for key, checksum in self.db.execute("SELECT key,digest FROM records")
+                    if not allowed(key, checksum))
 
     def retry_failed(self):
         with self.db:

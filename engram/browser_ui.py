@@ -139,6 +139,8 @@ class Browser(ttk.Frame):
         self.turn_picker.bind("<Return>", self._open_source)
         self.open = ttk.Button(actions, text="Open source", command=self._open_source, state="disabled")
         self.open.pack(side="right")
+        self.remember = ttk.Button(actions, text="Remember again", command=self._remember_passage, state="disabled")
+        self.remember.pack(side="right", padx=(0, 8))
 
         transcript_panel = ttk.Frame(right)
         transcript_panel.pack(fill="both", expand=True)
@@ -263,7 +265,7 @@ class Browser(ttk.Frame):
         text.configure(state="normal")
         text.delete("1.0", "end")
         for mark in text.mark_names():
-            if mark.startswith("turn_"):
+            if mark.startswith(("turn_", "message_")):
                 text.mark_unset(mark)
         choices = []
         if group:
@@ -282,7 +284,12 @@ class Browser(ttk.Frame):
                 text.mark_set(mark, "end-1c")
                 text.mark_gravity(mark, "left")
                 text.insert("end", f"{role}  ·  Turn {number}  ·  {_turn_date(row)}\n", ("role",))
-                text.insert("end", row["body"] + "\n", ("message",))
+                text.mark_set(f"message_start_{index}", "end-1c")
+                text.mark_gravity(f"message_start_{index}", "left")
+                text.insert("end", row["body"], ("message",))
+                text.mark_set(f"message_end_{index}", "end-1c")
+                text.mark_gravity(f"message_end_{index}", "left")
+                text.insert("end", "\n", ("message",))
                 text.insert("end", "Open source", ("source", mark))
                 text.insert("end", "\n", ("source",))
         else:
@@ -302,15 +309,55 @@ class Browser(ttk.Frame):
             self.turn_picker.current(0)
         else:
             self.turn_picker.set("")
+        self._remember_state()
 
     def _show_turn(self, _event):
         self.transcript.yview(f"turn_{self.turn_picker.current()}")
+        self._remember_state()
+
+    def _remember_state(self):
+        index = self.turn_picker.current()
+        allowed = False
+        if 0 <= index < len(self._turns):
+            row = self._turns[index][1]
+            allowed = self.app.store.can_remember(row["id"])
+        self.remember.configure(state="normal" if allowed else "disabled")
+
+    def _remember_passage(self):
+        index = self.turn_picker.current()
+        if not 0 <= index < len(self._turns):
+            return
+        row = self._turns[index][1]
+        start, end = 0, len(row["body"])
+        selection = self.transcript.tag_ranges("sel")
+        if selection:
+            first, last = f"message_start_{index}", f"message_end_{index}"
+            if self.transcript.compare(selection[0], "<", first) or self.transcript.compare(selection[1], ">", last):
+                messagebox.showinfo("Remember again", "Select text inside the chosen message.", parent=self)
+                return
+            start = len(self.transcript.get(first, selection[0]))
+            end = start + len(self.transcript.get(*selection))
+        if not messagebox.askyesno(
+            "Remember again",
+            "Allow AI to use the chosen passage as new evidence? Archived copies stay excluded.",
+            parent=self,
+        ):
+            return
+        try:
+            self.app.store.remember_span(row["id"], start, end)
+        except ValueError as error:
+            messagebox.showinfo("Remember again", str(error), parent=self)
+            return
+        self.app.privacy_changed()
+        self.app.jobs.ask(row["id"])
+        self._remember_state()
 
     def _click_source(self, event):
         tags = self.transcript.tag_names(f"@{event.x},{event.y}")
         for tag in tags:
             if tag.startswith("turn_"):
                 self.turn_picker.current(int(tag.removeprefix("turn_")))
+                self._remember_state()
                 return self._open_source()
         return "break"
 

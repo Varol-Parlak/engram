@@ -204,6 +204,7 @@ def _capture(store, provider, conversation, records, result):
     thread_key = thread_id
     occurrences = defaultdict(int)
     found = False
+    nodes = _object(conversation.get("mapping")) if conversation else {}
     for position, (node_id, record) in enumerate(records, 1):
         if provider == "chatgpt" and record is None:
             continue
@@ -232,13 +233,18 @@ def _capture(store, provider, conversation, records, result):
                 thread = quote(thread_id or thread_key, safe="", errors="replace")
                 label = f"/{quote(title, safe='', errors='replace')}" if title else ""
                 origin = f"{scheme}://conversation/{thread}{label}#turn-{position}"
+            link = None
+            if conversation and (node_id or turn_id):
+                parent_id = (_field_id(_object(nodes.get(node_id)), "parent") if node_id else
+                             _field_id(record, "parent_uuid", "parent_id", "parent_message_id"))
+                link = (_key(provider, thread_key), node_id or turn_id, parent_id)
             if (provider in ("gemini", "role messages")
                     and _was_legacy(store, record, path, speaker, body)):
                 revision = None
             else:
                 revision = store.capture(path, body, root=path, origin=origin, identity=identity,
                                          written=written, speaker=speaker, uncertain=uncertain,
-                                         deduplicate_history=True)
+                                         deduplicate_history=True, thread=link)
         except (sqlite3.Error, UnicodeError):
             result["failures"] += 1
             continue
@@ -250,6 +256,9 @@ def _capture(store, provider, conversation, records, result):
             result["latest"] = max(result["latest"] or written, written)
     if conversation is not None and (conversation or found):
         result["conversations"] += 1
+        head = _field_id(conversation, "current_node", "current_message_id", "leaf_message_uuid")
+        if thread_key and head:
+            store.set_conversation_head(_key(provider, thread_key), head)
     return found or conversation is not None
 
 

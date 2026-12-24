@@ -1,8 +1,8 @@
 """Read-only project activity from saved references and library history."""
 from datetime import date, datetime, timedelta, timezone
 from itertools import chain
-from pathlib import PureWindowsPath
 
+from . import observations
 from .library import FIELDS
 from .store import sensitive
 
@@ -25,42 +25,6 @@ def _preview(text):
 def _entry(label, written, text, kind, *, revision_id=None, item_id=None, quote=None):
     return dict(label=label, written=written, text=text, kind=kind,
                 revision_id=revision_id, item_id=item_id, quote=quote)
-
-
-def _readme_excerpt(body):
-    fence = None
-    for raw in body.splitlines():
-        line = raw.strip()
-        if line.startswith(("```", "~~~")):
-            if fence is None:
-                fence = line[:3]
-            elif line.startswith(fence):
-                fence = None
-        elif fence is None and line and not line.startswith(("#", "[!", "!", "<")):
-            return line[:_PREVIEW_LIMIT]
-    return ""
-
-
-def _references(library, pid):
-    for row in library.store.db.execute("""
-        SELECT r.id, r.origin, r.written, r.body FROM sources s
-        JOIN revisions r ON r.source_id = s.id
-        WHERE s.root = ? AND r.speaker = 'reference' AND r.warning = 0
-        ORDER BY r.rowid DESC
-    """, ("project:" + pid,)):
-        origin, body = row["origin"], row["body"]
-        if sensitive(body) or sensitive(origin):
-            continue
-        if origin.startswith(f"git://{pid}/"):
-            label, kind = "Git commit", "commit"
-            quote = body.split("\n", 1)[0].strip()[:_PREVIEW_LIMIT]
-        else:
-            label, kind = PureWindowsPath(origin).name, "readme"
-            if label.casefold() not in {"readme.md", "readme.txt", "readme"}:
-                continue
-            quote = _readme_excerpt(body)
-        yield _entry(label, row["written"], _preview(quote) or label, kind,
-                     revision_id=row["id"], quote=quote or None)
 
 
 def _history(library, pid, item_ids):
@@ -96,8 +60,16 @@ def overview(library, pid, *, today=None) -> dict:
     if isinstance(today, datetime):
         today = today.date()
     cutoff = (today or date.today()) - timedelta(days=30)
-    items = {key: item for key, item in library.items.items() if item["project_id"] == pid}
-    entries = list(_references(library, pid))
+    items = {key: item for key, item in library.items.items()
+             if item["project_id"] == pid and library.safe_item(item)}
+    retired = {r["target_id"] for r in library.relationships.values()
+               if r["type"] == "supersedes" and library.safe_relation(r)}
+    entries = []
+    for ref in observations.history(library, pid):
+        label = ref["label"] + (" · Historical" if ref["historical"] else "")
+        entries.append(dict(_entry(label, ref["written"], _preview(ref["quote"]), ref["kind"],
+                                   revision_id=ref["revision_id"], quote=ref["quote"]),
+                            historical=ref["historical"]))
     first, changed, events = _history(library, pid, items)
     revision_ids = list(dict.fromkeys(
         proof["revision_id"] for item in chain(items.values(), (row[3] for row in events if row[3]))
@@ -111,8 +83,7 @@ def overview(library, pid, *, today=None) -> dict:
             f"SELECT id, warning FROM revisions WHERE id IN ({marks})", batch))
 
     def safe_item(item):
-        return all(not warnings.get(proof["revision_id"]) and not sensitive(proof["quote"])
-                   for proof in item["evidence"])
+        return library.safe_item(item)
 
     stale = []
     for key, item in items.items():
@@ -125,9 +96,12 @@ def overview(library, pid, *, today=None) -> dict:
             written = max(filter(None, (written, changed[key])), key=_timestamp)
         if not written:
             continue
-        kind, state = item["kind"], item["state"]
+        kind, state = item["kind"], "superseded" if key in retired else item["state"]
         linked = proof and proof["revision_id"] in warnings
-        entry = _entry(f"{state.capitalize()} {kind}", written, text, kind, item_id=key,
+        status = "Open · Likely complete" if state == "open" and item.get("assessment") == "likely_complete" else state.capitalize()
+        if kind == "task" and library.task_review(key):
+            status += " · Review changed decision"
+        entry = _entry(f"{status} {kind}", written, text, kind, item_id=key,
                        revision_id=proof["revision_id"] if linked else None,
                        quote=proof["quote"][:_PREVIEW_LIMIT] if linked else None)
         entries.append(entry)
@@ -138,23 +112,27 @@ def overview(library, pid, *, today=None) -> dict:
 
     for action, at, title, item in events:
         text = _preview(title)
-        if text and (item is None or safe_item(item)):
+        if text and library.store.ai_text(title) and (item is None or safe_item(item)):
             key = item["id"] if item and item["id"] in items else None
             entries.append(_entry(action, at, text, "event", item_id=key))
 
     entries.sort(key=lambda entry: _timestamp(entry["written"]), reverse=True)
     stale.sort(key=lambda entry: _timestamp(entry["written"]), reverse=True)
-    name = _preview(project["name"]) or "Project"
-    description = _preview(project["description"])
+    name = _preview(project["name"]) if library.store.ai_text(project["name"]) else "Project"
+    description = _preview(project["description"]) if library.store.ai_text(project["description"]) else ""
     if not description:
         description = next((entry["text"] for entry in entries
-                            if entry["kind"] == "readme" and entry["quote"]), "")
+                            if entry["kind"] == "readme" and not entry["historical"]), "")
     summary = [f"{name} ({_preview(project['status']) or 'status unavailable'})."]
     if description:
         summary.append(description)
-    latest = next((entry for entry in entries if entry["kind"] == "commit"), None)
+    latest = next((entry for entry in entries if entry["kind"] == "commit" and not entry["historical"]), None)
     if latest:
         summary.append(f"Recent commit ({latest['written'][:10]}) — {latest['text']}")
+    elif any(entry["kind"] == "commit" for entry in entries):
+        summary.append("Only historical commits are available for this checkout.")
+    for entry in [e for e in entries if e["kind"] in {"decision", "problem", "task"}][:3]:
+        summary.append(f"{entry['label']} · {entry['text']}.")
     open_tasks = sum(item["kind"] == "task" and item["state"] == "open" for item in items.values())
     summary.append(f"Open tasks: {open_tasks}. Inactive ideas and tasks: {len(stale)}.")
     return dict(summary=" ".join(summary), entries=entries, stale=stale)

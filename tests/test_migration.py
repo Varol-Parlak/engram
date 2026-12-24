@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from engram.store import Store, digest, restore
+from engram.store import SCHEMA_VERSION, V2_SCHEMA, Store, digest, restore, validate
 
 
 class MigrationTests(unittest.TestCase):
@@ -44,7 +44,7 @@ class MigrationTests(unittest.TestCase):
             db.execute("INSERT INTO ignored VALUES ('inbox', ?)", (digest("ignored.md"),))
 
     def assert_v1_records_preserved(self, store):
-        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone()[0], 2)
+        self.assertEqual(store.db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
         self.assertTrue(store.get("paused"))
         self.assertEqual([row["id"] for row in store.revisions()], ["second", "first"])
         self.assertEqual([row[0] for row in store.db.execute("SELECT rowid FROM revisions ORDER BY rowid")],
@@ -62,6 +62,10 @@ class MigrationTests(unittest.TestCase):
         self.create_v1_database(path)
         with closing(Store(path)) as store:
             self.assert_v1_records_preserved(store)
+            snapshot, = self.root.glob("live.pre-v3-*.db")
+            with closing(sqlite3.connect(snapshot)) as original:
+                self.assertEqual(validate(original), 1)
+                self.assertEqual(original.execute("SELECT COUNT(*) FROM revisions").fetchone()[0], 2)
             with store.db:
                 store.db.execute("INSERT INTO automation VALUES ('review', 1)")
                 store.db.execute("INSERT INTO automation_reviews VALUES (4, 'review', 1)")
@@ -81,22 +85,24 @@ class MigrationTests(unittest.TestCase):
             self.assert_v1_records_preserved(store)
 
     def test_v2_restore_preserves_reviews_and_disables_automation(self):
-        path, backup, dest = (self.root / name for name in ("live.db", "backup.db", "restored.db"))
-        with closing(Store(path)) as store:
-            with store.db:
-                seq = store.db.execute("INSERT INTO events VALUES (NULL, '2025-12-01', 'user', 'edit', '{}')").lastrowid
-                store.db.execute("INSERT INTO automation VALUES ('review', 1)")
-                store.db.execute("INSERT INTO automation VALUES ('tag', 0)")
-                store.db.execute("INSERT INTO automation_reviews VALUES (?, 'review', 1)", (seq,))
-            store.backup(backup)
+        backup, dest = (self.root / name for name in ("backup.db", "restored.db"))
+        self.create_v1_database(backup)
+        with closing(sqlite3.connect(backup)) as db, db:
+            db.executescript(V2_SCHEMA + "PRAGMA user_version=2;")
+            seq = db.execute("INSERT INTO events VALUES (NULL, '2025-12-01', 'user', 'edit', '{}')").lastrowid
+            db.execute("INSERT INTO automation VALUES ('review', 1)")
+            db.execute("INSERT INTO automation VALUES ('tag', 0)")
+            db.execute("INSERT INTO automation_reviews VALUES (?, 'review', 1)", (seq,))
         restore(backup, dest)
         with closing(Store(dest)) as restored:
             self.assertEqual([tuple(row) for row in restored.db.execute("SELECT * FROM automation ORDER BY action")],
                              [("review", 0), ("tag", 0)])
             self.assertEqual(tuple(restored.db.execute("SELECT * FROM automation_reviews").fetchone()),
                              (seq, "review", 1))
-        with closing(Store(backup)) as snapshot:
-            self.assertEqual(snapshot.db.execute("SELECT enabled FROM automation WHERE action='review'").fetchone()[0], 1)
+            self.assertFalse(restored.ai_available())
+        with closing(sqlite3.connect(backup)) as snapshot:
+            self.assertEqual(validate(snapshot), 2)
+            self.assertEqual(snapshot.execute("SELECT enabled FROM automation WHERE action='review'").fetchone()[0], 1)
 
     def test_migration_rolls_back_if_schema_creation_fails(self):
         path = self.root / "live.db"
@@ -115,7 +121,7 @@ class MigrationTests(unittest.TestCase):
         with closing(Store(live)) as store:
             store.set("marker", "preserved")
         before = live.read_bytes()
-        for name, sql in (("future", "PRAGMA user_version=3"),
+        for name, sql in (("future", f"PRAGMA user_version={SCHEMA_VERSION + 1}"),
                           ("incomplete_v1", "PRAGMA user_version=1"),
                           ("incomplete_v2", "PRAGMA user_version=2")):
             with self.subTest(name=name):

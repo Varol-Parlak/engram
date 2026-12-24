@@ -75,11 +75,10 @@ class ProjectWatch:
         app.status.refresh()
 
     def publish(self, scan):
-        if scan.created:
+        if scan.commits or scan.documents or scan.changed_heads:
+            self.app.library.rebuild()
+        if scan.created or scan.commits or scan.documents or scan.changed_heads:
             self.app.changed()
-        elif scan.commits or scan.documents:
-            self.app.jobs.invalidate()
-            self.app.refresh()
 
     def manage(self):
         app = self.app

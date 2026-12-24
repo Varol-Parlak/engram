@@ -54,8 +54,10 @@ def run():
                 root.update()
                 selected_overview.assert_called_once_with(app.library, demo)
                 assert dashboard.projects.get_children() == (demo, other)
-                assert dashboard.projects.item(demo, "values") == ("Demo", "2", "2025-02-02")
-                assert [label.cget("text") for label in dashboard.metrics] == ["2", "1", "1"]
+                # The credential-bearing idea stays in manual records only.
+                assert dashboard.projects.item(demo, "values") == ("Demo", "1", "2025-02-02")
+                assert [label.cget("text") for label in dashboard.metrics] == ["2", "1", "0"]
+                assert any(i["title"] == "token=hidden-title" for i in app.library.items.values())
                 assert dashboard.stale.get_children() == (task,)
                 assert dashboard.open_timeline.winfo_rooty() + dashboard.open_timeline.winfo_height() <= (
                     root.winfo_rooty() + root.winfo_height())

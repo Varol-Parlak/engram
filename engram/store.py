@@ -12,6 +12,7 @@ from urllib.parse import unquote
 from uuid import uuid4
 
 from . import search
+from .evidence import Exclusions, evidence_id, fingerprint
 
 
 def now():
@@ -32,11 +33,15 @@ def passages(body):
 
 
 def sensitive(body):
-    return bool(re.search(r"(?i)(?:password|parola|şifre|api[_ -]?key|secret|token)\s*[:=]\s*\S+"
-                          r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-|ghp_)[\w-]{16,}", body))
+    return bool(re.search(
+        r"(?i)(?:password|passwd|passphrase|parola|şifre|api[_ -]?key|secret|token)"
+        r"[\"']?\s*(?:[:=]|\bis\b)\s*\S+|\bbearer\s+[\w.~-]{12,}"
+        r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|AKIA)[\w-]{16,}",
+        body,
+    ))
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 V1_SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sources(
@@ -74,6 +79,41 @@ V2_TABLES = {
     "automation_reviews": ("seq", "action", "correct"),
 }
 
+V3_SCHEMA = """
+CREATE TABLE message_metadata(
+ source_id TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
+ conversation_id TEXT NOT NULL, message_id TEXT NOT NULL, parent_id TEXT NOT NULL,
+ UNIQUE(conversation_id, message_id));
+CREATE TABLE conversation_heads(conversation_id TEXT PRIMARY KEY, message_id TEXT NOT NULL);
+CREATE TABLE privacy_spans(
+ revision_id TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
+ token_count INTEGER NOT NULL, first_token TEXT NOT NULL, fingerprint TEXT NOT NULL,
+ excluded_at TEXT NOT NULL, revision_digest TEXT NOT NULL,
+ PRIMARY KEY(revision_id, start, end, fingerprint), CHECK(start >= 0 AND end > start));
+CREATE TABLE privacy_permissions(
+ revision_id TEXT NOT NULL REFERENCES revisions(id) ON DELETE CASCADE,
+ start INTEGER NOT NULL, end INTEGER NOT NULL, granted_at TEXT NOT NULL,
+ PRIMARY KEY(revision_id,start,end), CHECK(start >= 0 AND end > start));
+"""
+V3_TABLES = {
+    "message_metadata": ("source_id", "conversation_id", "message_id", "parent_id"),
+    "conversation_heads": ("conversation_id", "message_id"),
+    "privacy_spans": ("revision_id", "start", "end", "token_count", "first_token", "fingerprint",
+                      "excluded_at", "revision_digest"),
+    "privacy_permissions": ("revision_id", "start", "end", "granted_at"),
+}
+
+
+def _tables(version):
+    tables = dict(V1_TABLES)
+    if version >= 2:
+        tables.update(V2_TABLES)
+    if version >= 3:
+        from .work_queue import QUEUE_TABLES
+        tables.update(V3_TABLES)
+        tables.update(QUEUE_TABLES)
+    return tables
+
 
 def _version(db):
     return db.execute("PRAGMA user_version").fetchone()[0]
@@ -81,15 +121,27 @@ def _version(db):
 
 def _check_tables(db, version):
     tables = dict(db.execute("SELECT name, type FROM sqlite_master"))
-    expected = V1_TABLES | V2_TABLES if version == SCHEMA_VERSION else V1_TABLES
-    for table, columns in expected.items():
+    for table, columns in _tables(version).items():
         if tables.get(table) != "table" or tuple(
             row[1] for row in db.execute(f"PRAGMA table_xinfo({table})")
         ) != columns:
             raise ValueError(f"Invalid database table: {table}")
 
 
-def _upgrade(db):
+def _snapshot(db, dest):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(delete=False, dir=dest.parent) as tmp:
+        temp = Path(tmp.name)
+    try:
+        with closing(sqlite3.connect(temp)) as output:
+            db.backup(output)
+            validate(output)
+        os.replace(temp, dest)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _upgrade(db, path):
     if _version(db) == SCHEMA_VERSION:
         _check_tables(db, SCHEMA_VERSION)
         return
@@ -101,20 +153,33 @@ def _upgrade(db):
             return
         if version > SCHEMA_VERSION:
             raise ValueError("Newer database format. Upgrade Engram first.")
+        from .work_queue import QUEUE_SCHEMA, migrate_pending
+
         if version == 0 and not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
-            schema = V1_SCHEMA + V2_SCHEMA
-        elif version == 1:
+            schema = V1_SCHEMA + V2_SCHEMA + V3_SCHEMA + QUEUE_SCHEMA
+        elif version in (1, 2):
             validate(db)
-            if any(name.casefold() in V2_TABLES for (name,) in
+            later_tables = _tables(SCHEMA_VERSION).keys() - _tables(version).keys()
+            if any(name.casefold() in later_tables for (name,) in
                    db.execute("SELECT name FROM sqlite_master")):
-                raise ValueError("Version 1 database contains automation schema")
-            schema = V2_SCHEMA
+                raise ValueError("Database contains a later schema without a matching version")
+            dest = path.with_name(f"{path.stem}.pre-v{SCHEMA_VERSION}-{uid()}.db")
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as original:
+                _snapshot(original, dest)
+            schema = (V2_SCHEMA if version == 1 else "") + V3_SCHEMA + QUEUE_SCHEMA
         else:
             raise ValueError("Damaged or incompatible database")
         # executescript commits an open transaction before running its statements.
         for statement in schema.strip().rstrip(";").split(";"):
-            db.execute(statement)
+            if statement.strip():
+                db.execute(statement)
+        db.executemany("INSERT OR REPLACE INTO settings VALUES (?,?)", (
+            ("privacy_library", json.dumps(uid())), ("privacy_generation", json.dumps(uid())),
+        ))
+        if version in (1, 2):
+            migrate_pending(db)
         db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    return version in (1, 2)
 
 
 class Store:
@@ -123,15 +188,19 @@ class Store:
         """Open an existing library for an isolated background read, without migrations."""
         store = cls.__new__(cls)
         store.path = Path(path)
+        info = store.path.stat()
+        store._read_identity = info.st_dev, info.st_ino
         store.db = sqlite3.connect(store.path.resolve().as_uri() + "?mode=ro", uri=True)
         store.db.row_factory = sqlite3.Row
         store.db.execute("PRAGMA trusted_schema=OFF")
         store.db.execute("PRAGMA query_only=ON")
         store.index = None
+        store._exclusion_cache = None
         return store
 
     def __init__(self, path):
         self.path = Path(path)
+        self._read_identity = None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path)
         self.db.row_factory = sqlite3.Row
@@ -139,11 +208,19 @@ class Store:
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.execute("PRAGMA trusted_schema=OFF")
             self.db.execute("PRAGMA secure_delete=ON")
-            _upgrade(self.db)
+            migrated = _upgrade(self.db, self.path)
+            if migrated:
+                from .intelligence import discard
+                try:
+                    discard(self)
+                except (OSError, sqlite3.Error):
+                    # A sidecar created by an older embedding policy cannot be queried by this version.
+                    pass
         except BaseException:
             self.db.close()
             raise
         self.index = None
+        self._exclusion_cache = None
 
     def close(self):
         self.db.close()
@@ -156,8 +233,188 @@ class Store:
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, json.dumps(value)))
 
+    def ai_epoch(self):
+        """Snapshot identity for results derived from this library."""
+        if self._read_identity is not None and not self._current_file():
+            return None
+        return self.get("privacy_library"), self.get("privacy_generation")
+
+    def ai_available(self):
+        return (self._read_identity is None or self._current_file()) and not self.get("privacy_pause")
+
+    def _current_file(self):
+        try:
+            info = self.path.stat()
+        except OSError:
+            return False
+        return (info.st_dev, info.st_ino) == self._read_identity
+
+    def invalidate_ai(self):
+        self.db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)",
+                        ("privacy_generation", json.dumps(uid())))
+
+    def resume_ai(self):
+        """Acknowledge the privacy-history gap shown by the restore UI."""
+        with self.db:
+            self.db.execute("DELETE FROM settings WHERE key='privacy_pause'")
+            self.invalidate_ai()
+
+    def _exclusions(self):
+        epoch = self.ai_epoch()
+        if self._exclusion_cache is None or self._exclusion_cache[0] != epoch:
+            spans = self.db.execute("SELECT revision_id,start,end,token_count,first_token,fingerprint FROM privacy_spans")
+            self._exclusion_cache = (epoch, Exclusions(spans))
+        return self._exclusion_cache[1]
+
+    def ai_text(self, text, *, evidence=()):
+        if not self.ai_available() or sensitive(text):
+            return False
+        copied = list(self._exclusions().copied(text))
+        return all(any(self._permitted_quote(proof, text[start:end]) for proof in evidence)
+                   for start, end, _ in copied)
+
+    def _permitted_quote(self, proof, excerpt):
+        revision_id = proof.get("revision_id")
+        start, end = proof.get("start"), proof.get("end")
+        quote = proof.get("quote", "")
+        if type(start) is not int or type(end) is not int or excerpt not in quote:
+            return False
+        body = self._ai_source(revision_id)
+        return bool(body and body[start:end] == quote and self._permissions(revision_id)
+                    and self.ai_span(revision_id, start, end))
+
+    def _permissions(self, revision_id):
+        return self.db.execute("SELECT start,end FROM privacy_permissions WHERE revision_id=?",
+                               (revision_id,)).fetchall()
+
+    def _ai_source(self, revision_id):
+        if not self.ai_available():
+            return None
+        row = self.db.execute("SELECT body,warning FROM revisions WHERE id=?", (revision_id,)).fetchone()
+        return row[0] if row and not row[1] and not sensitive(row[0]) else None
+
+    def ai_span(self, revision_id, start=0, end=None):
+        body = self._ai_source(revision_id)
+        if body is None:
+            return False
+        end = len(body) if end is None else end
+        if type(start) is not int or type(end) is not int or not 0 <= start < end <= len(body):
+            return False
+        return all(right <= start or left >= end
+                   for left, right in self._exclusions().intervals(revision_id, body, self._permissions(revision_id)))
+
+    def ai_segments(self, revision_id):
+        body = self._ai_source(revision_id)
+        if body is None:
+            return []
+        return [(start, text) for start, text in
+                self._exclusions().segments(revision_id, body, self._permissions(revision_id)) if text.strip()]
+
+    def ai_body(self, revision_id):
+        """Eligible text with original offsets preserved for source citations."""
+        body = self._ai_source(revision_id)
+        if body is None:
+            return ""
+        parts = []
+        position = 0
+        for start, text in self._exclusions().segments(revision_id, body, self._permissions(revision_id)):
+            parts.extend((" " * (start - position), text))
+            position = start + len(text)
+        parts.append(" " * (len(body) - position))
+        return "".join(parts)
+
+    evidence_id = staticmethod(evidence_id)
+
+    def forget_span(self, revision_id, start, end):
+        return self.forget_spans([(revision_id, start, end)])
+
+    def forget_spans(self, spans):
+        rows = []
+        stamp = datetime.now(timezone.utc).isoformat()
+        for revision_id, start, end in spans:
+            row = self.db.execute("SELECT body,digest FROM revisions WHERE id=?", (revision_id,)).fetchone()
+            if (row is None or type(start) is not int or type(end) is not int
+                    or not 0 <= start < end <= len(row[0]) or not row[0][start:end].strip()):
+                raise ValueError("Choose a valid source passage to forget.")
+            rows.append((revision_id, start, end, *fingerprint(row[0][start:end]), stamp, row[1]))
+        with self.db:
+            result = self.db.executemany("INSERT OR IGNORE INTO privacy_spans VALUES (?,?,?,?,?,?,?,?)", rows)
+            if result.rowcount:
+                self._revoke_permissions()
+                self.invalidate_ai()
+        if result.rowcount:
+            from .intelligence import prune_excluded
+            prune_excluded(self)
+        return bool(result.rowcount)
+
+    def _revoke_permissions(self):
+        exclusions = Exclusions(self.db.execute("""
+            SELECT revision_id,start,end,token_count,first_token,fingerprint FROM privacy_spans
+        """))
+        rows = self.db.execute("""SELECT p.*,r.body FROM privacy_permissions p JOIN revisions r
+                                  ON r.id=p.revision_id""").fetchall()
+        for revision_id, start, end, granted, body in rows:
+            for left, right, checksum in exclusions.copied(body):
+                if left >= end or right <= start:
+                    continue
+                if self.db.execute("SELECT 1 FROM privacy_spans WHERE fingerprint=? AND excluded_at>=?",
+                                   (checksum, granted)).fetchone():
+                    self.db.execute("DELETE FROM privacy_permissions WHERE revision_id=? AND start=? AND end=?",
+                                    (revision_id, start, end))
+                    break
+
+    def _check_remember(self, revision_id, start, end):
+        body = self._ai_source(revision_id)
+        if end is None and body is not None:
+            end = len(body)
+        if body is None or type(start) is not int or type(end) is not int or not 0 <= start < end <= len(body):
+            raise ValueError("Choose a passage in a new user message without a credential warning.")
+        candidate = self.db.execute("SELECT * FROM revisions WHERE id=?", (revision_id,)).fetchone()
+        checksums = {key for left, right, key in self._exclusions().copied(body) if start <= left and right <= end}
+        if candidate["speaker"] != "user" or not checksums or self.ai_span(revision_id, start, end):
+            raise ValueError("Choose a complete excluded phrase from a new user message.")
+        if "://" in candidate["origin"] and candidate["uncertain"]:
+            raise ValueError("Choose a new message with a known writing date.")
+        excluded = self.db.execute("""SELECT p.*, r.source_id FROM privacy_spans p
+            LEFT JOIN revisions r ON r.id=p.revision_id""")
+        if any(row["fingerprint"] in checksums and (row["excluded_at"] >= candidate["captured"]
+                or row["excluded_at"] >= candidate["written"]
+                or row["revision_digest"] == candidate["digest"] or row["source_id"] == candidate["source_id"])
+               for row in excluded):
+            raise ValueError("Use a fresh statement written after forgetting. Existing revisions and copies stay excluded.")
+
+    def can_remember(self, revision_id):
+        try:
+            self._check_remember(revision_id, 0, None)
+        except ValueError:
+            return False
+        return True
+
+    def remember_span(self, revision_id, start, end):
+        """Authorize newly supplied evidence while archival copies stay excluded."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self._check_remember(revision_id, start, end)
+            self.db.execute("INSERT INTO privacy_permissions VALUES (?,?,?,?)",
+                            (revision_id, start, end, datetime.now(timezone.utc).isoformat()))
+            self.invalidate_ai()
+
+    def _remember_message(self, source_id, thread):
+        if thread:
+            self.db.execute("""INSERT INTO message_metadata VALUES (?,?,?,?)
+                ON CONFLICT(source_id) DO UPDATE SET parent_id=excluded.parent_id
+                WHERE excluded.parent_id <> '' AND message_metadata.parent_id <> excluded.parent_id""",
+                (source_id, *thread))
+
+    def set_conversation_head(self, conversation_id, message_id):
+        with self.db:
+            self.db.execute("""INSERT INTO conversation_heads VALUES (?,?) ON CONFLICT(conversation_id)
+                DO UPDATE SET message_id=excluded.message_id WHERE conversation_heads.message_id <> excluded.message_id""",
+                (conversation_id, message_id))
+
     def capture(self, path, body, *, root="", written=None, identity="", speaker="user",
-                uncertain=True, missing=(), origin=None, deduplicate_history=False):
+                uncertain=True, missing=(), origin=None, deduplicate_history=False, thread=None,
+                assess_reference=False, on_capture=None):
         """Return a new revision ID or None. Never open the source for writing."""
         path, root = str(path), str(root)
         key = digest(body)
@@ -184,6 +441,7 @@ class Store:
                     source = matches[0]
             if source:
                 sid = source["id"]
+                self._remember_message(sid, thread)
                 if deduplicate_history and self.db.execute(
                         "SELECT 1 FROM revisions WHERE source_id=? AND digest=? LIMIT 1", (sid, key)).fetchone():
                     return None
@@ -202,15 +460,20 @@ class Store:
             else:
                 sid = uid()
                 self.db.execute("INSERT INTO sources VALUES(?,?,?,?,0)", (sid, root, path, identity))
+                self._remember_message(sid, thread)
                 if same:
                     # Track the copy's own baseline so later edits have their own history.
                     self.db.execute("INSERT INTO settings VALUES (?,?)",
                                     (f"capture-baseline:{sid}", json.dumps(key)))
                     return None
-            rid, captured = uid(), now()
+            rid, captured = uid(), datetime.now(timezone.utc).isoformat()
             self.db.execute("INSERT INTO revisions VALUES (?,?,?,?,?,?,?,?,?,?)",
                             (rid, sid, origin or path, speaker, written or captured, int(uncertain), captured,
                              body, key, int(sensitive(body))))
+            from .work_queue import enroll_capture
+            enroll_capture(self.db, rid, speaker, assess_reference=assess_reference and root.startswith("project:"))
+            if on_capture is not None:
+                on_capture(self.db)
         self.index = None
         return rid
 
@@ -323,22 +586,13 @@ class Store:
         dest = Path(destination)
         if dest.resolve() == self.path.resolve():
             raise ValueError("Choose a separate backup file")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(delete=False, dir=dest.parent) as tmp:
-            temp = Path(tmp.name)
-        try:
-            with closing(sqlite3.connect(temp)) as output:
-                self.db.backup(output)
-                validate(output)
-            os.replace(temp, dest)
-        finally:
-            temp.unlink(missing_ok=True)
+        _snapshot(self.db, dest)
 
 
 def validate(db):
     db.execute("PRAGMA trusted_schema=OFF")
     version = _version(db)
-    if version not in (1, SCHEMA_VERSION):
+    if version not in (1, 2, SCHEMA_VERSION):
         raise ValueError("Damaged or incompatible backup")
     _check_tables(db, version)
     if (db.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
@@ -347,9 +601,38 @@ def validate(db):
     return version
 
 
-def restore(backup, destination):
+def _reconcile_restore(target, local):
+    source_library = target.get("privacy_library")
+    complete = bool(local and source_library and local.get("privacy_library") == source_library
+                    and local.ai_available() and target.ai_available())
+    if local:
+        target.db.executemany("INSERT OR IGNORE INTO ignored VALUES (?,?)",
+                              local.db.execute("SELECT * FROM ignored"))
+        if _version(local.db) >= 3:
+            target.db.executemany("""INSERT INTO privacy_spans VALUES (?,?,?,?,?,?,?,?)
+                ON CONFLICT(revision_id,start,end,fingerprint) DO UPDATE
+                SET excluded_at=MAX(privacy_spans.excluded_at,excluded.excluded_at)""",
+                local.db.execute("SELECT * FROM privacy_spans"))
+            if complete:
+                target.db.executemany("""INSERT OR REPLACE INTO privacy_permissions
+                    SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM revisions WHERE id=?)""",
+                    ((*tuple(row), row[0]) for row in local.db.execute("SELECT * FROM privacy_permissions")))
+        from .purge import reconcile_erased_sources
+        reconcile_erased_sources(target)
+    if not complete:
+        reason = "This backup has no verified local privacy history. Review the restored sources before resuming AI."
+        target.db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", ("privacy_pause", json.dumps(reason)))
+        target.db.execute("DELETE FROM privacy_permissions")
+    else:
+        target._revoke_permissions()
+    target.invalidate_ai()
+
+
+def restore(backup, destination, *, local=None):
     """Restore into a closed database, importing only data into the known schema."""
     dest = Path(destination)
+    if Path(backup).resolve() == dest.resolve():
+        raise ValueError("Choose a backup separate from the live library.")
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(delete=False, dir=dest.parent) as tmp:
         temp = Path(tmp.name)
@@ -358,7 +641,7 @@ def restore(backup, destination):
             src.execute("BEGIN")
             version = validate(src)
             with closing(Store(temp)) as target, target.db:
-                tables = V1_TABLES | V2_TABLES if version == SCHEMA_VERSION else V1_TABLES
+                tables = _tables(version)
                 for name, columns in tables.items():
                     if name == "revisions":
                         columns = ("rowid",) + columns
@@ -366,11 +649,25 @@ def restore(backup, destination):
                     selection = "action,0" if name == "automation" else names
                     rows = src.execute(f"SELECT {selection} FROM {name}")
                     marks = ",".join("?" for _ in columns)
-                    target.db.executemany(f"INSERT INTO {name}({names}) VALUES({marks})", rows)
+                    insert = "INSERT OR REPLACE" if name == "settings" else "INSERT"
+                    target.db.executemany(f"{insert} INTO {name}({names}) VALUES({marks})", rows)
                 seq = src.execute("SELECT seq FROM sqlite_sequence WHERE name='events'").fetchone()
                 if seq is not None:
                     target.db.execute("DELETE FROM sqlite_sequence WHERE name='events'")
                     target.db.execute("INSERT INTO sqlite_sequence VALUES('events',?)", seq)
+                if version < SCHEMA_VERSION:
+                    from .work_queue import migrate_pending
+                    migrate_pending(target.db)
+                if local is None and dest.is_file() and dest.stat().st_size:
+                    with closing(Store.reader(dest)) as previous:
+                        try:
+                            validate(previous.db)
+                        except (ValueError, sqlite3.DatabaseError):
+                            _reconcile_restore(target, None)
+                        else:
+                            _reconcile_restore(target, previous)
+                else:
+                    _reconcile_restore(target, local)
                 validate(target.db)
         os.replace(temp, dest)
     finally:

@@ -1,6 +1,8 @@
-"""Local Ollama transport, embeddings and review suggestions."""
+"""Local Ollama transport, embeddings and the a712240 benchmark classifier."""
 
 import http.client
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import math
 import re
@@ -13,6 +15,17 @@ from .interpret import (
 
 
 EMBED_MODEL = "nomic-embed-text:latest"
+_allowed = ContextVar("allowed_request", default=None)
+
+
+@contextmanager
+def request_guard(check):
+    """Recheck each inference, including retries and multi-step answers."""
+    token = _allowed.set(check)
+    try:
+        yield
+    finally:
+        _allowed.reset(token)
 _HOST = "127.0.0.1"
 _PORT = 11434
 _MAX_REQUEST = 512 * 1024
@@ -126,6 +139,9 @@ def model_status(model) -> tuple[str, bool]:
 
 
 def _post(endpoint: str, payload: dict, *, timeout: int) -> dict:
+    guard = _allowed.get()
+    if guard and endpoint in ("/api/chat", "/api/embed") and not guard():
+        raise ModelUnavailable("AI settings or evidence changed.")
     try:
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except (TypeError, ValueError):
@@ -247,7 +263,7 @@ _PROPOSAL_SCHEMA = list_schema("proposals", _PROPOSAL_FIELDS, _MAX_PROPOSALS)
 
 
 def suggest(text: str, projects: list[dict], settings=model_settings.DEFAULT) -> list[dict]:
-    """Extract validated proposals for review from user-authored evidence."""
+    """Reproduce the legacy development baseline. Runtime review uses classifier.suggest."""
     if not isinstance(text, str):
         raise ModelError("Local suggestions require text input.")
     passages = _visible_passages(text)

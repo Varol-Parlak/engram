@@ -115,20 +115,35 @@ def _literal(value: str) -> str:
     return "\n".join(f"    {line}" for line in re.split(r"\r\n?|\n", value))
 
 
-def _item_details(item: dict) -> list[str]:
+def _item_details(item, links):
     details = [f"Type: {_inline(item['kind'])}  ", f"State: {_inline(item['state'])}"]
+    if item.get("assessment") == "likely_complete" and item["state"] == "open":
+        details.append("Progress: Likely complete (unverified)")
+    for field in ("strength", "question", "scope", "uncertainty"):
+        if item.get(field):
+            details.append(f"{field.title()}: {_inline(item[field])}")
+    details.extend(links)
     if item["tags"]:
         details.extend(["", "Tags: " + ", ".join(map(_inline, item["tags"]))])
     for evidence in item["evidence"]:
+        attribution = " · ".join(str(evidence[k]) for k in ("written", "speaker", "role") if evidence.get(k))
+        if attribution:
+            details.extend(["", _inline(attribution)])
         details.extend(["", f"Source revision: {_inline(str(evidence['revision_id']))}", "",
                         _literal(evidence["quote"])])
     return details
 
 
-def _render(projects: dict, items: dict) -> dict[str, bytes]:
+def _render(projects: dict, items: dict, relationships=None) -> dict[str, bytes]:
     pages = {}
     members = {}
     idea_paths = {}
+    links = {key: [] for key in items}
+    for _, link in sorted((relationships or {}).items()):
+        source, target = link["source_id"], link["target_id"]
+        if source in items and target in items:
+            links[source].append(f"- {_inline(link['type'])} → {_inline(items[target]['title'])}")
+            links[target].append(f"- {_inline(items[source]['title'])} → {_inline(link['type'])}")
     for identifier, item in sorted(items.items(), key=lambda pair: (pair[1]["title"].casefold(), pair[0])):
         members.setdefault(item["project_id"], []).append((identifier, item))
         if item["kind"] == "idea":
@@ -138,7 +153,7 @@ def _render(projects: dict, items: dict) -> dict[str, bytes]:
             project = projects.get(item["project_id"])
             if project is not None:
                 lines.extend([f"Project: {_inline(project['name'])}", ""])
-            pages[name] = lines + _item_details(item)
+            pages[name] = lines + _item_details(item, links[identifier])
     for identifier, project in sorted(projects.items()):
         title = project["name"]
         name = _filename("Projects", title, identifier)
@@ -151,7 +166,7 @@ def _render(projects: dict, items: dict) -> dict[str, bytes]:
             heading = _inline(item["title"])
             if item_id in idea_paths:
                 heading = f"[{heading}](../{idea_paths[item_id]})"
-            lines.extend(["", f"## {heading}", "", *_item_details(item)])
+            lines.extend(["", f"## {heading}", "", *_item_details(item, links[item_id])])
         pages[name] = lines
     if len(pages) != len(projects) + len(idea_paths):
         raise ValueError("Two Engram records resolve to the same generated path.")
@@ -177,9 +192,27 @@ def _view_folder(folder: Path, *, create: bool = False) -> Path:
     return folder
 
 
-def generate(folder: Path, projects: dict, items: dict, *, confirm=None) -> list[Path]:
+def generate_library(folder, library, *, confirm=None):
+    """Build text only from permitted evidence, even when replaying an old snapshot."""
+    store = library.store
+    projects = {}
+    for pid, project in library.projects.items():
+        if store.ai_text(project["name"]):
+            projects[pid] = dict(project,
+                aliases=[a for a in project["aliases"] if store.ai_text(a)],
+                description=project["description"] if store.ai_text(project["description"]) else "")
+    items = {k: item for k, item in library.items.items() if library.safe_item(item)}
+    links = {k: link for k, link in library.relationships.items() if library.safe_relation(link)}
+    for link in links.values():
+        if link["type"] == "supersedes" and link["target_id"] in items:
+            key = link["target_id"]
+            items[key] = dict(items[key], state="superseded")
+    return generate(folder, projects, items, relationships=links, confirm=confirm)
+
+
+def generate(folder: Path, projects: dict, items: dict, *, relationships=None, confirm=None) -> list[Path]:
     """Regenerate managed views, requesting approval after saving any personal edits."""
-    wanted = _render(projects, items)
+    wanted = _render(projects, items, relationships)
     folder = _view_folder(folder, create=True)
     manifest = folder / _MANIFEST
     previous = _read(manifest)

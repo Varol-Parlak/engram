@@ -9,11 +9,10 @@ from .organize_ui import _enable, _select, _selected, _show, _table
 FINDING_TYPES = {
     "repeat": "Repeat",
     "conflict": "Conflict",
-    "priority": "Priority shift",
     "connection": "Connection",
 }
 ALL_TYPES = "All types"
-START_MESSAGE = "Find connections across your saved library."
+START_MESSAGE = "Inspect linked memories and repeated passages across your library."
 
 
 def _ordered_passages(finding):

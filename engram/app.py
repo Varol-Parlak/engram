@@ -68,6 +68,12 @@ class Find(ttk.Frame):
         self.list.pack(fill="both", expand=True)
         self.meta = ttk.Label(right, wraplength=380, style="Muted.TLabel")
         self.meta.pack(fill="x", pady=(0, 8))
+        privacy = ttk.Frame(right)
+        privacy.pack(side="bottom", fill="x", pady=(6, 0))
+        self.forget = ttk.Button(privacy, text="Exclude selection from AI…", command=self._exclude)
+        self.forget.pack(side="left")
+        self.remember = ttk.Button(privacy, text="Remember again…", command=self._remember)
+        self.remember.pack(side="right")
         self.preview = ScrolledText(right, width=35, height=8, wrap="word", font=("Segoe UI", 11),
                                     bg="white", fg=INK, relief="flat", padx=14, pady=12, spacing3=6)
         self.preview.pack(fill="both", expand=True)
@@ -89,6 +95,41 @@ class Find(ttk.Frame):
     def selected(self):
         selection = self.list.selection()
         return self.rows[int(selection[0])] if selection else None
+
+    def _selection(self):
+        row = self.selected()
+        selection = self.preview.tag_ranges("sel")
+        if not row or row.get("card") or not selection:
+            self.app.notice("Select the exact wording in the source preview first.")
+            return
+        start = len(self.preview.get("1.0", selection[0]))
+        text = self.preview.get(*selection)
+        end = start + len(text)
+        if not text.strip() or row["body"][start:end] != text:
+            self.app.notice("Select text inside the stored source.")
+            return
+        return row["id"], start, end
+
+    def _exclude(self):
+        selection = self._selection()
+        if selection and messagebox.askokcancel("Exclude selected text",
+                "Exclude this passage and copies from AI and withdraw dependent memories? "
+                "The original stays searchable. Older exports and backups may retain copies.", parent=self):
+            self.app.store.forget_span(*selection)
+            self.app.privacy_changed()
+            self.app.notice("Selection excluded from AI. Manual search still includes the original.")
+
+    def _remember(self):
+        selection = self._selection()
+        if selection and messagebox.askokcancel("Remember again", "Allow this new statement as evidence? "
+                "Older copies will stay excluded.", parent=self):
+            try:
+                self.app.store.remember_span(*selection)
+            except ValueError as exc:
+                self.app.notice(str(exc))
+                return
+            self.app.privacy_changed()
+            self.app.jobs.ask(selection[0])
 
     def request_semantic(self):
         q = self.query.get().strip()
@@ -131,13 +172,18 @@ class Find(ttk.Frame):
 
     def display(self, row):
         is_card = bool(row and row.get("card"))
+        self.forget.config(state="normal" if row and not is_card else "disabled")
+        self.remember.config(state="normal" if row and not is_card
+                             and self.app.store.can_remember(row["id"]) else "disabled")
         threaded = bool(row and thread_label(row["origin"]) != row["origin"])
         self.app.file_button.config(state="normal" if row else "disabled",
                                     text="Open project" if is_card else "File passage…")
         self.app.thread_button.config(state="normal" if threaded else "disabled")
         self.app.purge_button.config(state="normal" if row and not is_card else "disabled")
-        self.app.ask_button.config(state="normal" if row and row["speaker"] == "user"
-                                   and not row["warning"] else "disabled")
+        self.app.ask_button.config(state="normal" if row and not is_card
+                                   and row["speaker"] in {"user", "assistant"}
+                                   and self.app.store.ai_available()
+                                   and self.app.store.ai_body(row["id"]).strip() else "disabled")
         self.preview.config(state="normal")
         self.preview.delete("1.0", "end")
         if is_card:
@@ -213,10 +259,6 @@ class App:
         self.ask_button = ttk.Button(self.find.actions, text="Suggest for review",
                                      command=lambda: self.jobs.ask(self.find.selected()["id"]))
         self.ask_button.pack(side="right")
-        self.hints = tk.BooleanVar(value=self.store.get("hints", False))
-        ttk.Checkbutton(self.status.actions, text="Review hints", variable=self.hints,
-                        command=self.toggle_hints).pack(side="left", padx=5)
-        ttk.Button(self.status.actions, text="Reprocess…", command=self.reprocess).pack(side="left")
         ttk.Button(self.status.actions, text="Rebuild views", command=self.rebuild).pack(side="left", padx=5)
         ttk.Button(self.status.actions, text="Export…", command=self.export).pack(side="left")
         ttk.Button(self.status.actions, text="Index projects…", command=self.index_projects).pack(side="left", padx=5)
@@ -233,7 +275,7 @@ class App:
         ai_bar = ttk.Frame(self.status)
         ai_bar.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(9, 0))
         self.model_controls = ModelControls(self.status, self)
-        self.model_controls.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        self.model_controls.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(7, 0))
         ttk.Label(bar, textvariable=self.model_controls.warning, style="Muted.TLabel").pack(
             side="right", before=self.ai_status, padx=(10, 0))
         self.dashboard = Dashboard(self.book, self)
@@ -252,9 +294,6 @@ class App:
         root.bind("<Control-Shift-D>", lambda event: self.toggle_mode())
         ttk.Label(ai_bar, textvariable=self.watch.status, style="Muted.TLabel").pack(side="left")
         ttk.Button(ai_bar, text="Retry indexing", command=self.jobs.reindex).pack(side="right")
-        self.model_hints = tk.BooleanVar(value=self.read_model_hints())
-        ttk.Checkbutton(ai_bar, text="Use local model for review hints", variable=self.model_hints,
-                        command=self.toggle_hints).pack(side="right", padx=10)
         self.cleanup = None
         if shell:
             try:
@@ -342,16 +381,6 @@ class App:
         self.dashboard.refresh()
         self.book.tab(self.review, text=f"Review  ({len(self.library.proposals)})")
 
-    def read_model_hints(self):
-        enabled = self.store.get("model_hints")
-        return self.store.get("llama", True) if enabled is None else enabled
-
-    def toggle_hints(self):
-        self.store.set("hints", self.hints.get())
-        self.store.set("model_hints", self.model_hints.get())
-        self.jobs.run_hints = True
-        self.scan_now()
-
     def open_result(self):
         row = self.find.selected()
         if not row:
@@ -380,7 +409,7 @@ class App:
         # Windows cannot replace the SQLite file while a background reader has it open.
         jobs = self.jobs
         return bool((self.memory_future and not self.memory_future.done()) or
-                    (jobs.future and not jobs.future.done() and jobs.work[0] in {"question", "index"}))
+                    (jobs.future and not jobs.future.done()) or self.status.reading_history())
 
     def finish_memory(self, future, epoch):
         if epoch != self.memory_epoch:
@@ -447,12 +476,11 @@ class App:
         window.grab_set()
         body = ttk.Frame(window, padding=20)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text="Automatic additions", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(body, text="Automatic changes", style="Title.TLabel").pack(anchor="w")
         ttk.Label(body, wraplength=490, justify="left", text=(
-            "Only explicitly labeled ideas and notes in local files qualify. Each type needs 100 human "
-            "reviews with at most two edits or dismissals. Updates, conflicts and other actions remain "
-            "manual. With Review hints on, these choices apply to eligible pending and future proposals. "
-            "Undo additions in Review → Activity.")).pack(fill="x", pady=12)
+            "Each category needs 100 human reviews with at most two edits or dismissals. "
+            "Enabled categories can apply eligible changes during background analysis. Historical passes "
+            "send suggestions to Review. Undo automatic changes in Review → Activity.")).pack(fill="x", pady=12)
         choices = {}
         for action, label in policy.ACTIONS.items():
             info = policy.stats(self.library, action)
@@ -467,7 +495,7 @@ class App:
             for action, var in choices.items():
                 policy.enable(self.library, action, var.get())
             window.destroy()
-            self.scan_now()
+            self.jobs.invalidate()
 
         ttk.Button(body, text="Save choices", style="Accent.TButton", command=save).pack(anchor="e", pady=(12, 0))
 
@@ -508,7 +536,7 @@ class App:
         self.importing = False
         self.import_button.config(state="normal", text="Import AI conversations")
         self.store.index = None
-        self.jobs.invalidate()
+        self.jobs.invalidate(capture=True)
         self.invalidate_memory()
         self.refresh()
         self.scan_now()
@@ -552,10 +580,7 @@ class App:
         self.notice("Source purged from Engram. Original files were left in place.")
 
     def reprocess(self):
-        if messagebox.askyesno("Reprocess notes", "Run offline proposal rules again on all saved user notes? "
-                               "New suggestions will wait for review."):
-            self.library.process(repeat=True)
-            self.refresh()
+        self.status.open_history()
 
     def evidence(self, revision_id, quote):
         row = self.store.db.execute("SELECT body,origin FROM revisions WHERE id=?", (revision_id,)).fetchone()
@@ -578,10 +603,9 @@ class App:
         self.jobs.invalidate()
         self.refresh()
         try:
-            views.generate(self.home / "Views", self.library.projects, self.library.items,
-                           confirm=lambda copies: messagebox.askyesno(
-                               "Edited views", "Copies saved in Saved edits. Regenerate the edited pages?\n"
-                               + "\n".join(str(p) for p in copies)))
+            views.generate_library(self.home / "Views", self.library, confirm=lambda copies: messagebox.askyesno(
+                "Edited views", "Copies saved in Saved edits. Regenerate the edited pages?\n"
+                + "\n".join(str(p) for p in copies)))
             self.notice(f"Saved  ·  Markdown in {self.home / 'Views'}")
         except (OSError, ValueError) as exc:
             self.notice(f"Database saved. Views need attention. {exc}")
@@ -591,15 +615,22 @@ class App:
         self.store.rebuild()
         self.changed()
 
+    def privacy_changed(self):
+        self.ask.clear()
+        self.status.invalidate_history()
+        self.store.index = None
+        self.library.rebuild()
+        self.jobs.invalidate(reset=True)
+        self.changed()
+
     def reset(self):
         self.watch.reset()
+        self.status.invalidate_history()
         self.generation += 1
         self.invalidate_memory()
         self.ask.clear()
         self.browser.clear()
         self.library.rebuild()
-        self.hints.set(self.store.get("hints", False))
-        self.model_hints.set(self.read_model_hints())
         self.jobs.invalidate(reset=True)
         self.model_controls.check()
         self.scanners = {}
@@ -644,17 +675,10 @@ class App:
                 self.find.refresh()
             if added:
                 self.invalidate_memory()
-                self.jobs.invalidate()
+                self.jobs.invalidate(capture=True)
             if self.store.get("roots", []):
                 self.store.set("last_scan", now())
             if not windows.on_battery() and not windows.heavy_load():
-                if self.store.get("hints", False) and not (self.model_hints.get() and self.jobs.enabled):
-                    processed = self.library.process(limit=20)
-                    if policy.run(self.library):
-                        self.changed()
-                    elif processed:
-                        self.review.refresh()
-                        self.book.tab(self.review, text=f"Review  ({len(self.library.proposals)})")
                 if (self.store.get("last_backup", "")[:10] != now()[:10]
                         and self.store.db.execute("SELECT 1 FROM revisions UNION ALL SELECT 1 FROM events LIMIT 1").fetchone()):
                     daily_backup(self.store, self.home / "backups")

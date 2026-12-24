@@ -1,5 +1,7 @@
 # Milestone 0 · Field trial
 
+This document records the historical baseline through `a712240`. See the [memory release scorecard](memory-results.md) for the new evaluation, current controls and outstanding release checks.
+
 ## Engineering decision
 
 Proceed with a capture and search trial. Keep manual organization as the default and expose the rule-based interpreter as opt-in hints only. Real use, review timing, sync and clean-machine checks remain open.
