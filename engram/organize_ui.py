@@ -2,8 +2,8 @@
 import tkinter as tk
 from time import monotonic
 from tkinter import messagebox, ttk
-from tkinter.scrolledtext import ScrolledText
 
+from . import appearance
 from .library import KINDS as ITEM_KINDS, STATES as ITEM_STATES
 from .store import now
 
@@ -40,8 +40,8 @@ def _table(parent, columns, height=6):
 
 
 def _text(parent, height):
-    return ScrolledText(parent, height=height, width=24, wrap="word", bg="white", fg="#192a40",
-                        font=("Segoe UI", 10), relief="flat", padx=9, pady=7, state="disabled")
+    return appearance.ScrollableText(parent, height=height, width=24, wrap="word",
+                                     padx=12, pady=9, spacing2=2, spacing3=4, state="disabled")
 
 
 def _show(text, value):
@@ -74,7 +74,7 @@ def _dialog(parent, title):
     dialog.transient(parent.winfo_toplevel())
     dialog.bind("<Escape>", lambda event: dialog.destroy())
     dialog.grab_set()
-    content = ttk.Frame(dialog, padding=16)
+    content = ttk.Frame(dialog, padding=20)
     content.pack(fill="both", expand=True)
     return dialog, content
 
@@ -202,7 +202,7 @@ class _Evidence(ttk.Frame):
 
 class _LibraryView(ttk.Frame):
     def __init__(self, parent, app):
-        super().__init__(parent, padding=(5, 12))
+        super().__init__(parent, padding=(0, 14, 0, 10))
         self.app = app
 
     @property
@@ -234,7 +234,7 @@ class Review(_LibraryView):
 
         queue = ttk.Frame(self)
         queue.pack(side="left", fill="both", padx=(0, 12))
-        self.queue = _table(queue, (("title", "Suggestion", 210),))
+        self.queue = _table(queue, (("title", "Suggestion", 230),))
         self.queue.bind("<<TreeviewSelect>>", lambda event: self._display())
 
         detail = ttk.Frame(self)
@@ -244,17 +244,17 @@ class Review(_LibraryView):
         detail.rowconfigure(0, weight=1)
 
         sources = ttk.Frame(detail)
-        sources.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
-        ttk.Label(sources, text="Source passage").pack(anchor="w", pady=(0, 4))
+        sources.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
+        ttk.Label(sources, text="SOURCE PASSAGE", style="Section.TLabel").pack(anchor="w", pady=(0, 6))
         self.incoming = _Evidence(sources, app, height=4)
         self.incoming.pack(fill="both", expand=True)
         self.target_label = ttk.Label(sources, wraplength=300, style="Muted.TLabel")
-        self.target_label.pack(anchor="w", pady=(8, 4))
+        self.target_label.pack(anchor="w", pady=(10, 4))
         self.existing = _Evidence(sources, app, height=3)
 
         edit = ttk.Frame(detail)
         edit.grid(row=0, column=1, sticky="nsew")
-        ttk.Label(edit, text="Proposed item").pack(anchor="w", pady=(0, 4))
+        ttk.Label(edit, text="PROPOSED ITEM", style="Section.TLabel").pack(anchor="w", pady=(0, 6))
         self.provenance = ttk.Label(edit, style="Muted.TLabel", wraplength=300)
         self.provenance.pack(anchor="w", pady=(0, 4))
         self.form = _ItemForm(edit)
@@ -532,8 +532,8 @@ class Projects(_LibraryView):
         self.links = _button(actions, "Links…", self._links)
         _button(actions, "Track projects…", app.watch.manage, side="right")
         evidence = ttk.Frame(detail)
-        evidence.pack(side="bottom", fill="x", pady=(6, 0))
-        ttk.Label(evidence, text="Item evidence").pack(anchor="w", pady=(0, 3))
+        evidence.pack(side="bottom", fill="x", pady=(8, 0))
+        ttk.Label(evidence, text="ITEM EVIDENCE", style="Section.TLabel").pack(anchor="w", pady=(0, 4))
         self.evidence = _Evidence(evidence, app, height=2)
         self.evidence.pack(fill="x")
         self.items = _table(detail, (("title", "Item", 260), ("kind", "Kind", 78), ("state", "State", 100)),
@@ -679,7 +679,7 @@ class Projects(_LibraryView):
         name = _field(body, "Name", 0)
         name.insert(0, data.get("name", ""))
         ttk.Label(body, text="Description").grid(row=1, column=0, sticky="nw", padx=(0, 8), pady=5)
-        description = ScrolledText(body, width=36, height=4, wrap="word", padx=6, pady=4)
+        description = appearance.ScrollableText(body, width=36, height=4, wrap="word", padx=10, pady=8)
         description.grid(row=1, column=1, sticky="ew", pady=3)
         description.insert("1.0", data.get("description", ""))
         aliases = _field(body, "Aliases (comma separated)", 2)

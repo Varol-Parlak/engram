@@ -148,6 +148,20 @@ def _smoke_test(home):
     finally:
         app.close()
 
+    # Exercise the default web launch path as well as the Tk fallback.
+    from urllib.request import ProxyHandler, build_opener
+    from .web_server import EngramWebServer
+
+    client = build_opener(ProxyHandler({}))
+    with EngramWebServer(home, local_ai=False, background=False) as server:
+        with client.open(server.url, timeout=10) as page:
+            if server.token not in page.read().decode("utf-8"):
+                raise RuntimeError("Missing web session token.")
+        for asset in ("styles.css", "icons.js", "app.js", "favicon.svg"):
+            with client.open(server.origin + "/static/" + asset, timeout=10) as response:
+                if not response.read():
+                    raise RuntimeError(f"Empty packaged asset {asset}.")
+
     (home / "smoke-test.ok").write_text("Engram packaged smoke test passed\n", encoding="utf-8")
 
 
@@ -158,6 +172,7 @@ def main():
     mode.add_argument("--smoke-test", type=Path, metavar="PATH",
                       help="Test note capture and search in an existing empty directory.")
     parser.add_argument("--tray", action="store_true", help="Open Engram in the notification area.")
+    parser.add_argument("--tk", action="store_true", help="Use the classic Tk desktop interface.")
     args = parser.parse_args()
     if args.smoke_test is not None:
         try:

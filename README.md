@@ -2,6 +2,8 @@
 
 A local Windows notebook for finding and organizing Turkish and English notes, AI conversations and projects. This is a development build. Real export compatibility and day-to-day use still need validation.
 
+Engram opens its local web interface in an Edge or Chrome app window when available. It uses the default browser as a fallback. Run `python -m engram --tk` or `EngramSetup.exe --portable --tk` for the classic desktop interface. Tray mode also uses the classic interface. See the [release plan](plan.md) for outstanding checks.
+
 ## Import AI conversations
 
 Use **Import AI conversations** at the top of the window or press Ctrl+I. Select a local JSON file or supported ZIP. Engram reports how many messages it added, recognized as duplicates, skipped or failed to read. It records dates, thread identity when supplied, and speaker roles. **Conversations** searches transcripts and filters by provider. Select a turn to open the saved source. Branches appear in parent-first order. Gemini activity entries without thread information appear individually.
