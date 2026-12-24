@@ -81,7 +81,9 @@ python -m engram.benchmark
 python -m tests.rag_benchmark
 ```
 
-For live local models, run `python -m engram.calibration`, `python -m tests.live_ai_smoke` and `python -m tests.ask_smoke --live`. Run `python -m tests.rag_benchmark --live` to compare retrieval on the same bilingual cases with and without Nomic, check cited answers against expected facts and measure abstentions. These use synthetic inputs in temporary libraries. The [field trial](docs/trial.md) describes how to measure capture, search and review with private data. Keep real notes, exports, application data and backups outside this repository.
+Run `python -m engram.benchmark --live` to score the default local model's review suggestions against the same labels as the offline rules. Add `--split tune` for the development split. Only classification changes with this flag. The keyword and concept search scores still use offline search.
+
+For live local models, run `python -m engram.calibration`, `python -m tests.live_ai_smoke` and `python -m tests.ask_smoke --live`. Run `python -m tests.rag_benchmark --live` to compare retrieval on the same bilingual cases with and without Nomic, check cited answers against expected facts and measure abstentions. Add `--json` to inspect the wording and quotes. These use synthetic inputs in temporary libraries. The [field trial](docs/trial.md) describes how to measure capture, search and review with private data. Keep real notes, exports, application data and backups outside this repository.
 
 ## Build on Windows
 

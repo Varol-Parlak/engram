@@ -95,7 +95,7 @@ class ModelSettingsTests(unittest.TestCase):
             content = payload["messages"][1]["content"]
             self.assertLessEqual(models.estimate_tokens(content),
                                  models.input_budget(settings, local_model._SYSTEM, 1365))
-            sent.extend(json.loads(content)["passages"])
+            sent.extend(json.loads(content)["passages"].values())
         self.assertEqual(sent, lines)
 
     def test_oversize_indivisible_passage_is_not_silently_truncated(self):

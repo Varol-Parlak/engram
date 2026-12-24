@@ -42,6 +42,14 @@ Median combined query time was about 29 ms with a warm model. Cold starts can ta
 
 To evaluate the current Qwen3.5 9B default, run `python -m tests.rag_benchmark --live --json`. Inspect the English and Turkish claims alongside their quotes. The automatic score checks the cited revision, visible quotation and expected answer terms. A term match alone cannot establish whether a sentence preserves the speaker, uncertainty or intended meaning.
 
+## Local prompt evaluation
+
+Run `python -m engram.benchmark --live` to evaluate the default Qwen3.5 9B review classifier. The default command without that flag still evaluates offline rules. Both use the same labels and require a matching category and a verbatim anchor. The live classifier selects a passage, label and subject. Engram checks the subject against the passage, keeps the full quote and assigns a project only when a single project matches by name or alias.
+
+On the 25 evaluation notes, the earlier local AI classifier matched 9 of 27 expected items across 26 suggestions. The revised classifier matched 22 across 38 suggestions. Of 19 suggestions assigned to projects, 15 matched the expected project and 10 matched both project and category. No tentative item was promoted. Extra suggestions and incorrect assignments still require human review.
+
+On the nine live cases in `python -m tests.rag_benchmark --live`, answers passing the automatic completeness check went from 5/7 to 7/7. All eight expected facts had matching citations and the system returned no claims for either unsupported question. These small fixtures guided prompt development. Recheck with fresh examples before drawing conclusions about daily use.
+
 ## Before testing
 
 Keep the private dataset outside this checkout and out of synced application storage. Use the shape of [trial.json](../tests/fixtures/trial.json) with new IDs, notes and labels. Split at least 50 notes evenly, keeping versions of the same note on one side. Label each expected kind and project, tentative language and one short verbatim anchor per passage. Include negatives. Write 20 known-item queries against the evaluation half before tuning. Decide the thresholds before inspecting results.

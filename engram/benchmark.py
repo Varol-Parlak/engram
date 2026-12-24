@@ -1,4 +1,4 @@
-"""Offline evaluation. Only aggregate results go to stdout."""
+"""Evaluate offline rules or local model proposals. Print aggregate results only."""
 import argparse
 import json
 from pathlib import Path
@@ -6,13 +6,15 @@ from statistics import median
 from time import perf_counter
 import tracemalloc
 
+from . import local_model, model_settings
 from .interpret import propose
 from .search import rank
 
 FIXTURE = Path(__file__).resolve().parents[1] / "tests/fixtures/trial.json"
 
 
-def evaluate(data, split="eval"):
+def evaluate(data, split="eval", *, live=False):
+    classify = local_model.suggest if live else propose
     notes = [n for n in data["notes"] if n["split"] == split]
     ids = [n["id"] for n in notes]
     texts = [n["text"] for n in notes]
@@ -29,14 +31,16 @@ def evaluate(data, split="eval"):
                 raise ValueError("Every label needs a verbatim anchor")
             expected += len(labels)
             start = perf_counter()
-            proposals = propose(note["text"], data["projects"])
+            proposals = classify(note["text"], data["projects"])
             times.append(1000 * (perf_counter() - start))
             count += len(proposals)
             for p in proposals:
                 if not p["quote"] or p["quote"] not in note["text"]:
                     raise ValueError("Proposal without exact evidence")
                 matches = [it for it in labels if it["anchor"] in p["quote"]]
-                if p["state"] in {"open", "done", "decided"} and any(it["tentative"] for it in matches):
+                # A previous correct classification must not hide a later unsafe one.
+                if p["state"] in {"open", "done", "decided"} and any(
+                        it["tentative"] and it["anchor"] in p["quote"] for it in note["items"]):
                     commitments += 1
                 label = next((it for it in matches if it["kind"] == p["kind"]), None)
                 if p["project_id"] is not None:
@@ -53,7 +57,8 @@ def evaluate(data, split="eval"):
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    return dict(split=split, notes=len(notes), queries=len(queries), top3=hits,
+    return dict(split=split, classifier=model_settings.DEFAULT.model if live else "rules",
+                notes=len(notes), queries=len(queries), top3=hits,
                 expected=expected, proposals=count, found=found, filed=filed, correct_project=right,
                 correct_kind_and_project=kind_and_project, tentative_promoted=commitments,
                 median_propose_ms=round(median(times), 3),
@@ -64,8 +69,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", type=Path, default=FIXTURE)
     parser.add_argument("--split", choices=("tune", "eval"), default="eval")
+    parser.add_argument("--live", action="store_true", help="Use local Ollama for classification only.")
     args = parser.parse_args()
-    print(json.dumps(evaluate(json.loads(args.dataset.read_text(encoding="utf-8-sig")), args.split), indent=2))
+    data = json.loads(args.dataset.read_text(encoding="utf-8-sig"))
+    try:
+        print(json.dumps(evaluate(data, args.split, live=args.live), indent=2))
+    except local_model.ModelError as error:
+        parser.exit(1, f"Local classification could not finish: {error}\n")
 
 
 if __name__ == "__main__":
