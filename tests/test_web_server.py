@@ -6,6 +6,7 @@ import unittest
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from engram.web_desktop import _centered_window_bounds, _configure_profile_prefs
 from engram.web_server import EngramWebServer
 
 
@@ -51,10 +52,40 @@ class WebServerTests(unittest.TestCase):
             html = res.read().decode("utf-8")
             self.assertEqual(res.status, 200)
             self.assertIn(self.server.token, html)
+            self.assertIn('translate="no"', html)
+            self.assertIn('content="notranslate"', html)
+            self.assertNotIn('class="dark"', html)
+
+        self.server.service.set_theme(True)
+        with self._req(f"/?token={self.server.token}") as res:
+            html = res.read().decode("utf-8")
+            self.assertIn('<html lang="en" translate="no" class="dark">', html)
 
         with self._req("/static/styles.css") as res:
             self.assertEqual(res.status, 200)
             self.assertIn("--bg:", res.read().decode("utf-8"))
+
+    def test_profile_prefs_and_centered_bounds(self):
+        profile = Path(self.tmp.name) / "profile"
+        default = profile / "Default"
+        default.mkdir(parents=True)
+        (default / "Preferences").write_text(json.dumps({
+            "keep": "yes",
+            "translate": {"enabled": True},
+            "browser": {"window_placement": {"left": 10}, "app_window_placement": {"x": 5}, "other": 1},
+        }), encoding="utf-8")
+        _configure_profile_prefs(profile)
+        prefs = json.loads((default / "Preferences").read_text(encoding="utf-8"))
+        self.assertEqual(prefs["keep"], "yes")
+        self.assertFalse(prefs["translate"]["enabled"])
+        self.assertNotIn("window_placement", prefs["browser"])
+        self.assertNotIn("app_window_placement", prefs["browser"])
+        self.assertEqual(prefs["browser"]["other"], 1)
+        x, y, w, h = _centered_window_bounds(1260, 820)
+        self.assertGreater(w, 0)
+        self.assertGreater(h, 0)
+        self.assertIsInstance(x, int)
+        self.assertIsInstance(y, int)
 
     def test_end_to_end_workspace_api(self):
         tok = self.server.token

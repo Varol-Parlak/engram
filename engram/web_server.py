@@ -1435,7 +1435,7 @@ class EngramWebServer:
                     html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
                     html = html.replace("__ENGRAM_TOKEN__", token)
                     if service.get_state()["dark"]:
-                        html = html.replace('<html lang="en">', '<html lang="en" class="dark">', 1)
+                        html = html.replace('<html lang="en" translate="no">', '<html lang="en" translate="no" class="dark">', 1)
                     self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
                     return
                 if path.startswith("/static/"):
