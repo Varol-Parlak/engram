@@ -13,14 +13,15 @@ from zipfile import BadZipFile, ZipFile
 from zlib import error as ZlibError
 
 from .gemini import _message as _activity_message, _written
+from .json_stream import ExportReader
 from .store import digest
 
 
-_MAX_JSON = 64 * 1024 * 1024
-_MAX_EXPANDED = 128 * 1024 * 1024
-_MAX_ZIP = 256 * 1024 * 1024
-_MAX_DIRECTORY = 2 * 1024 * 1024
-_MAX_MEMBERS = 2048
+_MAX_JSON = 4 * 1024**3
+_MAX_EXPANDED = 4 * 1024**3
+_MAX_ZIP = 2 * 1024**3
+_MAX_DIRECTORY = 16 * 1024**2
+_MAX_MEMBERS = 50_000
 _MEMBER = re.compile(r"(?:conversations?(?:[-_]\d+)?|(?:gemini[ -])?activity|my activity)\.json$", re.I)
 _READ_ERRORS = (OSError, ValueError, RecursionError, BadZipFile, RuntimeError,
                 NotImplementedError, EOFError, ZlibError)
@@ -87,41 +88,56 @@ def _ordered_mapping(mapping):
         yield key, _object(mapping[key]).get("message")
 
 
-def _groups(data):
-    """Yield provider, optional conversation object, and (node ID, record) pairs."""
-    if isinstance(data, dict) and not _excluded(data):
-        for key in ("conversations", "activities"):
-            if isinstance(data.get(key), list):
-                data = data[key]
-                break
-    if not isinstance(data, list):
-        data = [data]
-    flat = []
-    activities = []
-    for record in data:
-        item = _object(record)
-        if not _excluded(item):
-            if isinstance(item.get("mapping"), dict):
-                yield "chatgpt", item, _ordered_mapping(item["mapping"])
-                continue
-            for key, provider in (("chat_messages", "claude"), ("messages", "role messages")):
-                if isinstance(item.get(key), list):
-                    yield provider, item, (("", message) for message in item[key])
-                    break
-            else:
-                if "role" not in item and _activity_message(item):
-                    activities.append(record)
-                else:
-                    flat.append(record)
-        else:
-            flat.append(record)
-    if flat:
-        if any("role" in _object(record) and not _excluded(_object(record)) for record in flat):
-            yield "role messages", {}, (("", record) for record in flat)
-        else:
-            activities.extend(flat)
-    if activities:
-        yield "gemini", None, (("", record) for record in activities)
+def _kind(record):
+    item = _object(record)
+    if not _excluded(item):
+        if isinstance(item.get("mapping"), dict):
+            return "chatgpt"
+        if isinstance(item.get("chat_messages"), list):
+            return "claude"
+        if isinstance(item.get("messages"), list):
+            return "role messages"
+        if "role" in item:
+            return "flat"
+        if _activity_message(item):
+            return "gemini"
+    return "skip"
+
+
+def _inspect(stream):
+    """Validate through EOF (including ZIP CRC) before writing any part of a member."""
+    reader = ExportReader(stream, _MAX_JSON)
+    kinds = defaultdict(set)
+    for section, record in reader.records():
+        kinds[section].add(_kind(record))
+    selected = None
+    if not _excluded(reader.root):
+        selected = next((key for key in ("conversations", "activities") if key in reader.wrappers), None)
+    return selected, kinds[selected]
+
+
+def _groups(stream, selected, present):
+
+    def entries():
+        stream.seek(0)
+        for section, item in ExportReader(stream, _MAX_JSON).records():
+            if section == selected:
+                yield _kind(item), item
+
+    # Most exports need one capture pass. Mixed files keep their original group
+    # order and one continuous identity/occurrence counter per flat sequence.
+    if present.intersection(("chatgpt", "claude", "role messages")):
+        for provider, item in entries():
+            if provider == "chatgpt":
+                yield provider, item, _ordered_mapping(item["mapping"])
+            elif provider in ("claude", "role messages"):
+                key = "chat_messages" if provider == "claude" else "messages"
+                yield provider, item, (("", message) for message in item[key])
+    if "flat" in present:
+        yield "role messages", {}, (("", item) for kind, item in entries() if kind in ("flat", "skip"))
+    if "gemini" in present or ("skip" in present and "flat" not in present):
+        yield "gemini", None, (("", item) for kind, item in entries()
+                               if kind == "gemini" or (kind == "skip" and "flat" not in present))
 
 
 def _text(value):
@@ -220,9 +236,12 @@ def _capture(store, provider, conversation, records, result):
                 thread_key = _key(title, turn_id or written or body, speaker)
             if not conversation:
                 # Standalone records lack a thread position across separately sorted copies.
-                signature = turn_id or _key(speaker, written, body)
-                occurrences[signature] += 1
-                identity = _key(provider, signature, 0 if turn_id else occurrences[signature])
+                if turn_id:
+                    identity = _key(provider, turn_id, 0)
+                else:
+                    signature = _key(speaker, written, body)
+                    occurrences[signature] += 1
+                    identity = _key(provider, signature, occurrences[signature])
             else:
                 identity = _key(provider, thread_key, turn_id or position)
             if conversation is None:
@@ -262,20 +281,14 @@ def _capture(store, provider, conversation, records, result):
     return found or conversation is not None
 
 
-def _read_json(stream):
-    data = stream.read(_MAX_JSON + 1)
-    if len(data) > _MAX_JSON:
-        raise ValueError("Conversation JSON exceeds the import limit")
-    return json.loads(data.decode("utf-8-sig"))
-
-
 def _check_zip(stream):
     # Bound the central directory before ZipFile allocates its entries.
     size = stream.seek(0, 2)
     if size > _MAX_ZIP:
         raise ValueError("Archive exceeds the import limit")
-    stream.seek(max(0, size - 65557))
-    tail = stream.read(65557)
+    # Include the ZIP64 locator even when the comment occupies all 65,535 bytes.
+    stream.seek(max(0, size - 65577))
+    tail = stream.read(65577)
     offset = tail.rfind(b"PK\x05\x06")
     if offset < 0 or len(tail) - offset < 22:
         raise BadZipFile("Missing archive directory")
@@ -291,7 +304,9 @@ def _documents(path, result):
     try:
         with path.open("rb") as stream:
             if path.suffix.casefold() != ".zip":
-                yield _read_json(stream)
+                if path.stat().st_size > _MAX_JSON:
+                    raise ValueError("Conversation JSON exceeds the import limit")
+                yield stream
                 return
             _check_zip(stream)
             with ZipFile(stream) as archive:
@@ -307,7 +322,7 @@ def _documents(path, result):
                         if member.file_size > _MAX_JSON:
                             raise ValueError("Conversation JSON exceeds the import limit")
                         with archive.open(member) as document:
-                            yield _read_json(document)
+                            yield document
                     except _READ_ERRORS:
                         result["failures"] += 1
     except _READ_ERRORS:
@@ -319,10 +334,21 @@ def import_conversations(store, path: Path) -> dict:
     result = dict(added=0, duplicates=0, skipped=0, failures=0, earliest=None,
                   latest=None, uncertain=0, format="unknown", conversations=0)
     formats = set()
-    for data in _documents(path, result):
-        for provider, conversation, records in _groups(data):
-            if _capture(store, provider, conversation, records, result):
-                formats.add(provider)
+    for stream in _documents(path, result):
+        try:
+            selected, present = _inspect(stream)
+        except _READ_ERRORS:
+            result["failures"] += 1
+            continue
+        with store.capture_batch():
+            try:
+                for provider, conversation, records in _groups(stream, selected, present):
+                    if _capture(store, provider, conversation, records, result):
+                        formats.add(provider)
+            except _READ_ERRORS:
+                # A file can disappear during the second pass. Keep completed
+                # turns in the current batch consistent with the reported count.
+                result["failures"] += 1
     if formats:
         result["format"] = next(iter(formats)) if len(formats) == 1 else "mixed"
     return result

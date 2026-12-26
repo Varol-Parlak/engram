@@ -1,3 +1,4 @@
+from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
@@ -7,7 +8,9 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from engram.conversations import import_conversations
 from engram.gemini import import_gemini
+from engram.json_stream import ExportReader
 from engram.store import Store
+from engram.threads import branch_context
 
 
 class ConversationTests(unittest.TestCase):
@@ -146,3 +149,106 @@ class ConversationTests(unittest.TestCase):
         path.write_bytes(b"PK invalid archive")
         self.assertEqual(import_conversations(self.store, path)["failures"], 1)
         self.assertEqual(self.revisions(), [])
+
+    def test_streaming_reads_before_eof_and_preserves_split_utf8_and_numbers(self):
+        first = {"title": 'Şişli 🎙️ "quoted" \\ \n ]},[', "timestamp": 1.23e-15}
+        raw = json.dumps({"conversations": [first, {"id": "second" * 100}]},
+                         ensure_ascii=False).encode("utf-8-sig")
+        with patch("engram.json_stream._CHUNK", 1):
+            stream = BytesIO(raw)
+            records = ExportReader(stream, len(raw)).records()
+            self.assertEqual(next(records), ("conversations", first))
+            self.assertLess(stream.tell(), len(raw))
+            self.assertEqual(next(records)[1]["id"], "second" * 100)
+            self.assertEqual(list(records), [(None, {})])
+            numbers = b" [12, -3.4e+11, 5e-08] \r\n"
+            self.assertEqual([v for _, v in ExportReader(BytesIO(numbers), len(numbers)).records()],
+                             json.loads(numbers))
+            with self.assertRaises(ValueError):
+                list(ExportReader(BytesIO(raw), len(raw) - 1).records())
+
+    def test_wrapper_selection_and_summary_are_independent_of_key_order(self):
+        activity = {"title": "Prompted Should not be captured"}
+        role = {"role": "user", "content": "Only this message"}
+        wrapped = {"activities": [activity], "conversations": [role]}
+        for data in (dict(wrapped, type="summary"), dict(wrapped, conversations=[]), []):
+            result = import_conversations(self.store, self.source(data))
+            self.assertEqual((result["added"], result["failures"]), (0, 0))
+        self.assertEqual(import_conversations(self.store, self.source(wrapped))["added"], 1)
+        self.assertEqual(self.revisions()[0]["body"], role["content"])
+
+    def test_bad_suffix_or_entry_limit_does_not_import_a_document_prefix(self):
+        path = self.base / "notes.json"
+        turn = b'{"role":"user","content":"first"}'
+        for suffix in (b',]', b'] trailing', b',', b']\xff', b',{"unfinished":'):
+            with self.subTest(suffix=suffix):
+                path.write_bytes(b"[" + turn + suffix)
+                self.assertEqual(import_conversations(self.store, path)["failures"], 1)
+                self.assertEqual(self.revisions(), [])
+        with patch("engram.json_stream._MAX_VALUE", len(turn)):
+            path.write_bytes(b"[" + turn + b',' + turn.replace(b"first", b"second") + b"]")
+            self.assertEqual(import_conversations(self.store, path)["failures"], 1)
+            self.assertEqual(self.revisions(), [])
+
+    def test_numbered_zip_parts_keep_late_metadata_and_branches_across_reimport(self):
+        def node(parent, role, body):
+            return dict(parent=parent, message=dict(author=dict(role=role), content=dict(parts=[body])))
+
+        thread = {"mapping": {"right": node("root", "assistant", "Right"),
+                              "left": node("root", "assistant", "Left"),
+                              "root": node(None, "user", "Question 🎤" * 100)},
+                  "title": "Recording", "id": "thread", "current_node": "left"}
+        path = self.base / "history.zip"
+        with patch("engram.json_stream._CHUNK", 11):
+            for attempt, head in enumerate(("left", "right")):
+                thread["current_node"] = head
+                with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+                    archive.writestr("folder/conversations-000.json", json.dumps([thread]))
+                    archive.writestr("folder/conversations_001.json",
+                                     '[{"role":"user","id":"extra","content":"Extra"}]')
+                    archive.writestr("unused.png", b"not part of the history")
+                report = import_conversations(self.store, path)
+                self.assertEqual((report["added"], report["duplicates"], report["failures"]),
+                                 (0, 4, 0) if attempt else (4, 0, 0))
+                self.assertEqual(self.store.db.execute(
+                    "SELECT message_id FROM conversation_heads").fetchone()[0], head)
+                rows = self.revisions()
+                self.assertEqual(rows[0]["body"], "Question 🎤" * 100)
+                for reply in rows[1:3]:
+                    self.assertEqual([r["id"] for r in branch_context(self.store, reply["id"])],
+                                     [rows[0]["id"]])
+                self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM ai_jobs").fetchone()[0], 4)
+
+    def test_bad_zip_crc_does_not_save_prefix_or_block_other_members(self):
+        path = self.base / "broken.zip"
+        with ZipFile(path, "w") as archive:
+            archive.writestr("conversations.json", '[{"role":"user","content":"bad member"}]')
+            archive.writestr("activity.json", '[{"title":"Prompted good member"}]')
+        path.write_bytes(path.read_bytes().replace(b"bad member", b"BAD member"))
+        report = import_conversations(self.store, path)
+        self.assertEqual((report["failures"], report["added"]), (1, 1))
+        self.assertEqual([r["body"] for r in self.revisions()], ["good member"])
+
+    def test_mixed_flat_occurrences_span_chunks_and_database_batches(self):
+        repeat = {"role": "user", "content": "repeat"}
+        data = [repeat, {"title": "Prompted activity"}]
+        data.extend({"role": "assistant", "content": "text", "id": str(i)} for i in range(300))
+        data.extend([{"type": "digest"}, {"id": "one", "messages": [repeat]}, repeat])
+        path = self.source(data)
+        with patch("engram.json_stream._CHUNK", 19):
+            result = import_conversations(self.store, path)
+            self.assertEqual((result["added"], result["skipped"], result["conversations"],
+                              result["format"], result["failures"]), (304, 1, 2, "mixed", 0))
+            self.assertEqual(sum(row["body"] == "repeat" for row in self.revisions()), 3)
+            self.assertEqual(import_conversations(self.store, path)["duplicates"], 304)
+
+    def test_turn_failure_rolls_back_only_that_turn_and_its_job(self):
+        self.store.db.execute("""CREATE TEMP TRIGGER fail_turn BEFORE INSERT ON revisions
+                               WHEN NEW.body = 'bad' BEGIN SELECT RAISE(ABORT, 'bad'); END""")
+        path = self.source([dict(role="user", content=body) for body in ("first", "bad", "last")])
+        result = import_conversations(self.store, path)
+        self.assertEqual((result["added"], result["failures"]), (2, 1))
+        self.assertFalse(self.store.db.in_transaction)
+        self.assertEqual([r["body"] for r in self.revisions()], ["first", "last"])
+        for table in ("sources", "ai_jobs"):
+            self.assertEqual(self.store.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 2)

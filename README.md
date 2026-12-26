@@ -10,7 +10,11 @@ Use **Import AI conversations** at the top of the window or press Ctrl+I. Select
 
 Supported inputs include ChatGPT mapping exports, Claude chat messages, English and Turkish Gemini activity prompts and messages with explicit roles. Import reads text only. It excludes hidden, system, tool and summary records in recognized formats. Activity exports may include only prompts. Missing IDs make it harder to distinguish edited, repeated and reordered messages. Review the coverage report before assuming an export is complete.
 
-ZIP import reads recognized conversation or activity JSON entries directly. Limits are 64 MiB per JSON, 128 MiB combined expanded JSON, 256 MiB per archive, 2,048 members and 2 MiB of directory information. For larger or ZIP64 archives, choose the individual supported JSON files. HTML and media are unsupported.
+**Large exports** — Select the original ZIP directly, including a 500 MB export. Engram opens recognized JSON files such as `conversations.json`, numbered parts like `conversations-000.json`, and activity exports inside the ZIP. It leaves attachments alone and never extracts the archive. Standalone JSON works too.
+
+Engram first reads each JSON document to the end to check it, then reads it again to save the messages in batches. The first pass can take time before any messages appear. A malformed document is skipped and counted as a failure. Other readable members can still import. If interrupted, select the same file again. Check the counts in the import report, especially skipped and failed entries. In the web interface, choose **View conversations** when you're ready to load the transcripts. Browsing and searching a large library can use more memory than importing it.
+
+The reader streams top-level lists and lists under `conversations` or `activities`. It keeps each individual conversation together so branch order, parent links and message identities can be resolved. Memory use depends on the largest conversation and bookkeeping such as repeated anonymous messages. The limits are 2 GiB per ZIP, 4 GiB per JSON and 4 GiB of recognized expanded JSON combined, 50,000 archive members, and 16 MiB of ZIP directory data. One array entry or individual field of a standalone root object can contain up to 134,217,728 JSON characters. ZIP64 central directories, HTML, and media are unsupported. Import saves supported text, while Ask still selects a limited set of passages for each question.
 
 ## Local AI
 

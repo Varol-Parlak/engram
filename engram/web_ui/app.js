@@ -1743,22 +1743,38 @@
   }
 
   async function doImport() {
+    const button = $("#import-btn");
+    if (button.disabled) return;
+    const label = button.querySelector("span:last-child");
     try {
-      $("#import-btn").disabled = true;
+      button.disabled = true;
+      label.textContent = "Importing chats…";
       const r = await api("/api/import", { method: "POST" });
       if (r.cancelled) return;
       const res = r.result;
-      if (!res.added && !res.duplicates) {
-        toast(`No messages imported · Skipped ${res.skipped}`, true);
-      } else {
-        toast(`Imported ${res.added} messages (${res.conversations} threads)`);
-        navigate("conversations");
-      }
+      // Opening Conversations automatically would send every transcript back
+      // to the browser immediately after streaming a large import.
+      const any = res.added || res.duplicates;
+      openModal({
+        title: !any ? "No messages imported" : res.failures ? "Partial import" : "Import report",
+        bodyHtml: `<p>${res.added} messages added · ${res.duplicates} already saved</p>
+          <p>${res.conversations} identified threads · ${res.skipped} skipped · ${res.failures} failed</p>
+          <p class="muted">${esc(res.earliest || "Unknown date")} to ${esc(res.latest || "Unknown date")} · ${res.uncertain} uncertain dates</p>
+          ${res.failures ? '<p>Check the export format and size limits in the README. You can retry the same export without duplicating saved messages.</p>' : ""}
+          ${any ? '<p>Open Conversations to browse saved text. Large histories may take time to load.</p>' : ""}`,
+        footHtml: `${any ? '<button type="button" class="btn" id="import-browse">View conversations</button>' : ""}
+          <button type="button" class="btn btn-primary" id="import-done">Done</button>`,
+        onMount: (c) => {
+          $("#import-done", c).onclick = closeModal;
+          if (any) $("#import-browse", c).onclick = () => { closeModal(); navigate("conversations"); };
+        },
+      });
       refreshChrome();
     } catch (e) {
       toast(e.message, true);
     } finally {
-      $("#import-btn").disabled = false;
+      button.disabled = false;
+      label.textContent = "Import chats";
     }
   }
 

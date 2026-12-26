@@ -1,5 +1,5 @@
 """SQLite is authoritative. The in-memory passage index can always be discarded."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
+from time import monotonic
 from urllib.parse import unquote
 from uuid import uuid4
 
@@ -183,6 +184,8 @@ def _upgrade(db, path):
 
 
 class Store:
+    _batch_remaining = None
+
     @classmethod
     def reader(cls, path):
         """Open an existing library for an isolated background read, without migrations."""
@@ -406,8 +409,45 @@ class Store:
                 WHERE excluded.parent_id <> '' AND message_metadata.parent_id <> excluded.parent_id""",
                 (source_id, *thread))
 
+    @contextmanager
+    def capture_batch(self):
+        """Amortize disk syncs on a dedicated import connection only."""
+        if self._batch_remaining is not None or self.db.in_transaction:
+            raise RuntimeError("Import needs an idle database connection")
+        self._batch_remaining = 0
+        try:
+            with self.db:
+                yield
+        finally:
+            self._batch_remaining = None
+
+    @contextmanager
+    def _capture_write(self):
+        if self._batch_remaining is None:
+            with self.db:
+                yield
+            return
+        if not self.db.in_transaction or not self._batch_remaining or monotonic() >= self._batch_deadline:
+            self.db.commit()
+            self.db.execute("BEGIN IMMEDIATE")
+            self._batch_remaining = 256
+            self._batch_deadline = monotonic() + 0.25
+        self._batch_remaining -= 1
+        # A rejected message must roll back its source, revision and AI job
+        # together, without discarding earlier messages in this batch.
+        self.db.execute("SAVEPOINT capture_turn")
+        try:
+            yield
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK TO capture_turn")
+            raise
+        finally:
+            if self.db.in_transaction:
+                self.db.execute("RELEASE capture_turn")
+
     def set_conversation_head(self, conversation_id, message_id):
-        with self.db:
+        with self._capture_write():
             self.db.execute("""INSERT INTO conversation_heads VALUES (?,?) ON CONFLICT(conversation_id)
                 DO UPDATE SET message_id=excluded.message_id WHERE conversation_heads.message_id <> excluded.message_id""",
                 (conversation_id, message_id))
@@ -421,7 +461,7 @@ class Store:
         if self.db.execute("SELECT 1 FROM ignored WHERE token IN (?,?)",
                            (digest(path), digest(root + key))).fetchone():
             return None
-        with self.db:
+        with self._capture_write():
             source = self.db.execute("SELECT * FROM sources WHERE path=?", (path,)).fetchone()
             if not source and identity:
                 matches = [old for old in missing if old["root"] == root and old["identity"] == identity]
