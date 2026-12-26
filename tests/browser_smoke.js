@@ -95,6 +95,14 @@
     await click("#conv-open-cur");
     await wait(() => one("#modal-card").textContent.includes("copper roof"), "saved conversation");
     await click("#modal-close");
+    await click('[data-ckey="gemini::sample"]');
+    await click('[data-history-idx="1"]');
+    await click("#cf-ok");
+    await wait(() => one("#conv-head").textContent.includes("2 in history only"), "hidden exchange");
+    if (one("#turn-0").textContent.includes("History only")) throw Error("Neighboring turn hidden");
+    await click('[data-history-idx="2"]');
+    await click("#cf-ok");
+    await wait(() => !one("#conv-head").textContent.includes("2 in history only"), "restored exchange");
     key("5");
     await click("#rf-accept");
     await wait(() => !one("#rf-accept"), "proposal acceptance");

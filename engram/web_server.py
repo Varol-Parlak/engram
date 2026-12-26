@@ -593,26 +593,28 @@ class EngramService:
         return {"ok": True}
 
     # --- Conversations & Threads ---
-    def _sync_chats(self, *, key=None, enabled=None):
+    def _sync_chats(self, *, key=None, enabled=None, exchange=None):
         if enabled is None:
             enabled = self.store.get("filter_one_offs", False)
         changed = 0
         with self._privacy_edit(only_if_changed=True):
             if enabled or key is not None or self.store.history_sources():
-                changed = chat_history.apply_history(self.store, self.library.projects, key=key, enabled=enabled)
+                changed = chat_history.apply_history(self.store, self.library.projects, key=key,
+                                                     enabled=enabled, exchange=exchange)
             chat_history.sync_chat_jobs(self.store)
             if changed:
                 intelligence.prune_excluded(self.store)
         return changed
 
-    def set_chat_history(self, key, enabled):
-        if not isinstance(key, str) or type(enabled) is not bool:
+    def set_chat_history(self, key, enabled, exchange=None):
+        if (not isinstance(key, str) or type(enabled) is not bool
+                or exchange is not None and not isinstance(exchange, str)):
             raise ValueError("Select a chat and its history setting.")
 
         def change():
             if self.importing:
                 raise ValueError("Wait for the import to finish.")
-            self._sync_chats(key=key, enabled=enabled)
+            self._sync_chats(key=key, enabled=enabled, exchange=exchange)
             return dict(ok=True)
         return self._run(change)
 
@@ -620,6 +622,7 @@ class EngramService:
         def _build():
             groups = _catalog(self.store)
             hidden = self.store.history_sources()
+            whole = self.store.history_sources(whole_only=True)
             terms = query.casefold().split()
             items = []
             for key, group in groups.items():
@@ -634,20 +637,26 @@ class EngramService:
                         role="You" if row["speaker"] == "user" else "Assistant",
                         written="Date uncertain" if row["uncertain"] else row["written"][:10],
                         body=row["body"],
+                        history_only=row["source_id"] in hidden,
                         can_remember=self.store.can_remember(row["id"]),
                     ))
                 size = len(turns)
+                excluded = sum(t["history_only"] for t in turns)
                 if group.activity and turns:
                     summary = "Standalone prompt" if turns[0]["speaker"] == "user" else "Standalone reply"
                 else:
                     summary = f"{size} {'turn' if size == 1 else 'turns'}"
+                    if 0 < excluded < size:
+                        summary += f" · {excluded} in history only"
                 items.append(dict(
                     key=f"{key[0]}::{key[1]}",
                     provider=group.provider,
                     title=group.title if len(group.title) < 160 else group.title[:159] + "…",
                     summary=summary,
                     activity=group.activity,
-                    history_only=all(row["source_id"] in hidden for _, row in group.turns),
+                    history_only=excluded == size,
+                    edit_exchanges=key[0] == "gemini" and size > 1 and not any(
+                        row["source_id"] in whole for _, row in group.turns),
                     turns=turns,
                 ))
             return dict(providers=[ALL_PROVIDERS, *PROVIDERS], conversations=items)
@@ -1871,7 +1880,7 @@ class EngramWebServer:
                     elif path == "/api/conversations/remember":
                         self._json(service.remember_span(data["revision_id"], data["start"], data["end"], data.get("quote")))
                     elif path == "/api/conversations/history":
-                        self._json(service.set_chat_history(data["key"], data["enabled"]))
+                        self._json(service.set_chat_history(data["key"], data["enabled"], data.get("exchange")))
                     elif path == "/api/review/accept":
                         self._json(service.review_accept(
                             data["proposal_id"],

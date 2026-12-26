@@ -904,33 +904,41 @@
       </div>
       <button type="button" class="btn btn-sm" id="conv-history">${group.history_only ? "Include in search" : "Keep in history only"}</button>
     `;
-    $("#conv-history").onclick = async () => {
-      const hide = !group.history_only;
-      if (!await confirmModal(hide ? "Keep only in Conversations?" : "Include this chat in search?",
-          hide ? "This entire conversation will stay readable here. It will be excluded from Search, Ask, memories and AI indexing."
-               : "Engram can use this chat in Search and Ask. Existing privacy exclusions still apply.",
+    async function changeHistory(turn) {
+      const hide = !(turn || group).history_only;
+      const scope = turn ? "exchange" : "entire conversation";
+      if (!await confirmModal(hide ? "Keep only in Conversations?" : "Include in search?",
+          hide ? `This ${scope} will stay readable here. It will be excluded from Search, Ask, memories and AI indexing.`
+               : `Engram can use this ${scope} in Search and Ask. Existing privacy exclusions still apply.`,
           hide ? "History only" : "Include")) return;
       try {
-        await api("/api/conversations/history", { method: "POST", body: { key: group.key, enabled: hide } });
+        await api("/api/conversations/history", {
+          method: "POST", body: { key: group.key, enabled: hide, exchange: turn?.id }
+        });
         await refreshChrome();
         if (state.view === "conversations" && !state.conv.list.length) await loadConversations();
-        toast(hide ? "Kept in chat history only." : "Chat included in search.");
+        toast(hide ? "Kept in chat history only." : "Included in search.");
       } catch (e) { toast(e.message, true); }
-    };
+    }
+    $("#conv-history").onclick = () => changeHistory();
     body.innerHTML = group.turns.map((t, i) => `
       <article class="turn-block" id="turn-${i}">
         <div class="turn-head">
           <span class="turn-role">${esc(t.role)}</span>
-          <span class="turn-meta">Turn ${t.turn} · ${esc(t.written)}</span>
+          <span class="turn-meta">Turn ${t.turn} · ${esc(t.written)}${t.history_only ? " · History only" : ""}</span>
         </div>
         <div class="prose">${esc(t.body)}</div>
         <div class="turn-actions">
           <button type="button" class="link-btn" data-open-rev="${esc(t.id)}" data-open-idx="${i}">Open source</button>
+          ${group.edit_exchanges ? `<button type="button" class="link-btn" data-history-idx="${i}">${t.history_only ? "Include exchange in search" : "Keep exchange in history only"}</button>` : ""}
           ${t.can_remember ? `<button type="button" class="link-btn" data-rem-rev="${esc(t.id)}" data-rem-idx="${i}">Remember again</button>` : ""}
         </div>
       </article>
     `).join("");
 
+    body.querySelectorAll("[data-history-idx]").forEach((btn) => {
+      btn.onclick = () => changeHistory(group.turns[Number(btn.dataset.historyIdx)]);
+    });
     body.querySelectorAll("[data-open-rev]").forEach((btn) => {
       btn.onclick = () => {
         c.turnIdx = Number(btn.dataset.openIdx);

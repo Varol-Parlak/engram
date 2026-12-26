@@ -31,6 +31,10 @@ def exercise(server, folder, browser):
             ids.append(service.store.capture(path, text, origin=path, speaker="user"))
         for path in ("one", "two"):
             service.store.capture(path, "Idea: add offline map bookmarks", root=path)
+        for index, text in enumerate(("We picked SQLite", "How do I make pasta?", "Boil noodles")):
+            service.store.capture(f"gemini-{index}", text, origin="gemini://conversation/sample#activity",
+                                  speaker="assistant" if index == 2 else "user", uncertain=False,
+                                  written=f"2020-01-0{1 + int(index > 0)}T00:00:00Z")
         service.library.queue_local(ids[0], [
             dict(title="Greenhouse roof", quote=texts[0], project_id=pid, kind="decision", state="decided")
         ])
@@ -104,7 +108,7 @@ def exercise(server, folder, browser):
     assert service.get_state()["dark"] and service.get_status()["paused"]
     assert not service.get_review()["proposals"] and not service._shutdown_event.is_set()
     assert len(service.get_projects()["all_items"]) == 2
-    assert service.get_state()["privacy_revision"] == 1
+    assert service.get_state()["privacy_revision"] == 3
     hit, = service.search("Exclude this phrase")["results"]
     assert hit["deleted"] and hit["path"] == str(renamed) and hit["body"] == body
     start = body.index("Exclude this phrase.")

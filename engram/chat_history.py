@@ -50,7 +50,7 @@ def _chats(store):
     # Load only short prompts and identifiers. Large replies stay on disk.
     groups = defaultdict(list)
     for row in store.db.execute("""
-        SELECT r.source_id, r.speaker, r.origin,
+        SELECT r.id, r.source_id, r.speaker, r.origin, r.written, r.uncertain,
                CASE WHEN r.speaker='user' THEN substr(r.body,1,181) END AS prompt
         FROM revisions r WHERE r.speaker IN ('user','assistant')
           AND (r.origin GLOB '*://conversation/*' OR r.origin GLOB 'gemini://*')
@@ -67,7 +67,7 @@ def _chats(store):
     return groups
 
 
-def apply_history(store, projects, *, key=None, enabled=True):
+def apply_history(store, projects, *, key=None, enabled=True, exchange=None):
     """Mark whole chats, including older revisions. Explicit choices survive reimports."""
     groups = _chats(store)
     if key is not None and key not in groups:
@@ -75,7 +75,20 @@ def apply_history(store, projects, *, key=None, enabled=True):
     names = {fold(name) for project in projects.values()
              for name in (project["name"], *project["aliases"]) if len(name) >= 3}
     hidden = store.history_sources()
+    whole = store.history_sources(whole_only=True)
     allowed = store.history_sources(enabled=False)
+    if exchange is not None:
+        rows = groups.get(key, ())
+        anchor = next((r for r in rows if r["id"] == exchange), None)
+        if not anchor or not key.startswith("gemini::") or any(r["source_id"] in whole for r in rows):
+            raise ValueError("Select an exchange in an indexed Gemini chat.")
+        pair = [r for r in rows if r["id"] == exchange or (
+            not anchor["uncertain"] and not r["uncertain"] and r["written"] == anchor["written"])]
+        if len({r["speaker"] for r in pair}) != len(pair):
+            raise ValueError("These activity timestamps are ambiguous.")
+        changed = {r["source_id"] for r in pair} - (hidden if enabled else allowed)
+        set_history_sources(store, changed, hide=enabled, exchange=True)
+        return int(bool(changed))
     changed = set()
     count = 0
     for ident, rows in groups.items():
@@ -83,22 +96,27 @@ def apply_history(store, projects, *, key=None, enabled=True):
         if key is not None:
             if ident != key:
                 continue
-        elif not sources.intersection(hidden):
-            if sources.intersection(allowed) or not enabled:
+        elif not sources.intersection(whole):
+            if not enabled or sources.intersection(allowed) or sources.intersection(hidden):
                 continue
             prompts = [r["prompt"] for r in rows if r["speaker"] == "user"]
             if len(prompts) != 1 or not _one_off(prompts[0], names):
                 continue
-        pending = sources - (hidden if enabled or key is None else allowed)
+        pending = sources - (whole if enabled or key is None else allowed)
         if pending:
             count += 1
             changed.update(pending)
+    set_history_sources(store, changed, hide=enabled or key is None)
+    return count
+
+
+def set_history_sources(store, changed, *, hide, exchange=False):
     if not changed:
-        return 0
-    hide = enabled or key is None
+        return
+    value = ('"exchange"' if exchange else "true") if hide else "false"
     with store.db as db:
         db.executemany("INSERT OR REPLACE INTO settings VALUES (?,?)",
-                       (("chat-history:" + sid, "true" if hide else "false") for sid in changed))
+                       (("chat-history:" + sid, value) for sid in changed))
         if hide:
             db.executemany("""UPDATE ai_jobs SET state='complete',token='',reason=''
                 WHERE revision_id IN (SELECT id FROM revisions WHERE source_id=?)
@@ -111,4 +129,3 @@ def apply_history(store, projects, *, key=None, enabled=True):
                            ((sid,) for sid in changed))
         store.invalidate_ai()
     store.index = None
-    return count

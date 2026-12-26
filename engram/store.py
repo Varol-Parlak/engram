@@ -290,16 +290,19 @@ class Store:
         return self.db.execute("SELECT start,end FROM privacy_permissions WHERE revision_id=?",
                                (revision_id,)).fetchall()
 
-    def history_sources(self, *, enabled=True):
+    def history_sources(self, *, enabled=True, whole_only=False):
+        # True applies to future turns in this thread too. "exchange" stays source-local.
+        value = "true" if enabled else "false"
         return {row[0].removeprefix("chat-history:") for row in self.db.execute(
-            "SELECT key FROM settings WHERE key GLOB 'chat-history:*' AND value=?",
-            ("true" if enabled else "false",))}
+            "SELECT key FROM settings WHERE key GLOB 'chat-history:*' AND value IN (?,?)",
+            (value, '"exchange"' if enabled and not whole_only else value))}
 
     def _ai_source(self, revision_id):
         if not self.ai_available():
             return None
         row = self.db.execute("""SELECT body,warning FROM revisions r WHERE id=?
-            AND NOT EXISTS (SELECT 1 FROM settings WHERE key='chat-history:' || r.source_id AND value='true')
+            AND NOT EXISTS (SELECT 1 FROM settings WHERE key='chat-history:' || r.source_id
+                            AND value IN ('true','"exchange"'))
         """, (revision_id,)).fetchone()
         return row[0] if row and not row[1] and not sensitive(row[0]) else None
 
@@ -660,7 +663,8 @@ def _reconcile_restore(target, local):
         target.db.executemany("INSERT OR IGNORE INTO ignored VALUES (?,?)",
                               local.db.execute("SELECT * FROM ignored"))
         target.db.executemany("INSERT OR REPLACE INTO settings VALUES (?,?)", local.db.execute(
-            "SELECT key,value FROM settings WHERE key GLOB 'chat-history:*' AND value='true'"))
+            """SELECT key,value FROM settings WHERE key GLOB 'chat-history:*'
+               AND value IN ('true','"exchange"')"""))
         if _version(local.db) >= 3:
             target.db.executemany("""INSERT INTO privacy_spans VALUES (?,?,?,?,?,?,?,?)
                 ON CONFLICT(revision_id,start,end,fingerprint) DO UPDATE
