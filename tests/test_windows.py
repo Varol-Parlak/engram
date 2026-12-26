@@ -1,4 +1,5 @@
 import ctypes
+from pathlib import Path
 import sys
 import unittest
 from unittest.mock import MagicMock, Mock, patch
@@ -7,9 +8,7 @@ from engram import windows
 
 
 class WindowsShellTests(unittest.TestCase):
-    def test_callbacks_are_deferred_to_tk_and_cleanup_releases_native_handles(self):
-        root = Mock()
-        root.after.return_value = "timer"
+    def test_callbacks_are_deferred_to_desktop_loop_and_cleanup_releases_native_handles(self):
         on_show = Mock()
         on_exit = Mock()
         user32, kernel32, shell32 = Mock(), Mock(), Mock()
@@ -17,6 +16,7 @@ class WindowsShellTests(unittest.TestCase):
         user32.LoadIconW.return_value = 456
         user32.RegisterWindowMessageW.return_value = 0xC000
         user32.TrackPopupMenu.return_value = windows._EXIT
+        user32.PeekMessageW.side_effect = [True, False]
         kernel32.GetModuleHandleW.return_value = 789
         dlls = {"user32": user32, "kernel32": kernel32, "shell32": shell32}
         with (
@@ -24,26 +24,42 @@ class WindowsShellTests(unittest.TestCase):
             patch.object(ctypes, "WinDLL", side_effect=lambda name, **options: dlls[name], create=True),
             patch.object(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE, create=True),
         ):
-            close = windows.start_shell(root, on_show, on_exit)
+            shell = windows.start_shell(Path("synthetic"), on_show, on_exit)
 
         def dispatch(message, wparam=0, lparam=0):
             cls = user32.RegisterClassW.call_args.args[0]._obj
             cls.lpfnWndProc(123, message, wparam, lparam)
 
         dispatch(windows._WM_HOTKEY, windows._HOTKEY)
+        dispatch(windows._WM_SHOW)
         dispatch(windows._WM_TRAY, lparam=windows._WM_LBUTTONUP)
         dispatch(windows._WM_TRAY, lparam=windows._WM_RBUTTONUP)
+        dispatch(0xC000)
+        self.assertEqual(shell32.Shell_NotifyIconW.call_count, 2)
         on_show.assert_not_called()
         on_exit.assert_not_called()
-        root.after.call_args.args[1]()
-        self.assertEqual(on_show.call_count, 2)
+        shell.poll()
+        user32.DispatchMessageW.assert_called_once()
+        self.assertEqual(on_show.call_count, 3)
         on_exit.assert_called_once_with()
-        close()
-        close()
+        shell.close()
+        shell.close()
         self.assertEqual(shell32.Shell_NotifyIconW.call_args.args[0], windows._NIM_DELETE)
         user32.UnregisterHotKey.assert_called_once_with(123, windows._HOTKEY)
         user32.DestroyWindow.assert_called_once_with(123)
-        root.after_cancel.assert_called_once_with("timer")
+        user32.UnregisterClassW.assert_called_once()
+
+    def test_second_launch_targets_only_the_running_library(self):
+        user32 = Mock()
+        user32.FindWindowW.side_effect = [123, None]
+        home = Path("workspace")
+        with patch.object(ctypes, "WinDLL", return_value=user32, create=True):
+            self.assertTrue(windows.show_running(home))
+            self.assertFalse(windows.show_running(home / "different"))
+        first, second = user32.FindWindowW.call_args_list
+        self.assertEqual(first.args, (windows._shell_name(home), None))
+        self.assertNotEqual(first.args, second.args)
+        user32.PostMessageW.assert_called_once_with(123, windows._WM_SHOW, 0, 0)
 
     def test_battery_distinguishes_dc_power_from_desktop_or_unknown_ac(self):
         kernel = Mock()

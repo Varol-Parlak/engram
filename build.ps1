@@ -6,7 +6,7 @@ if (!(Test-Path -LiteralPath $python)) {
 }
 & $python -m unittest discover
 if ($LASTEXITCODE) { throw "Tests failed" }
-foreach ($check in "desktop", "ai_desktop", "ask", "memory", "project", "dashboard", "navigation") {
+foreach ($check in "ask", "browser") {
     & $python -m "tests.${check}_smoke"
     if ($LASTEXITCODE) { throw "$check desktop smoke test failed" }
 }

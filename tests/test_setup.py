@@ -68,18 +68,29 @@ class InstallerTests(unittest.TestCase):
                 launch.assert_not_called()
                 with patch.object(sys, "argv", [str(self.source), "--portable"]):
                     self.assertEqual(setup.main(), 0)
-                launch.assert_called_once_with()
+                launch.assert_called_once_with(tray=False)
+                with patch.object(sys, "argv", [str(self.source), "--tray"]):
+                    self.assertEqual(setup.main(), 0)
+                launch.assert_called_with(tray=True)
             with (
                 patch.object(sys, "executable", str(self.target)),
-                patch.object(sys, "argv", [str(self.target), "--tray"]),
+                patch.object(sys, "argv", [str(self.target)]),
             ):
                 self.assertEqual(setup.main(), 0)
-            self.assertEqual(launch.call_count, 2)
+            self.assertEqual(launch.call_count, 3)
+            launch.assert_called_with(tray=False)
             show.assert_called_once()
 
-    def test_smoke_test_rejects_nonempty_directory_before_opening_tk(self):
-        with patch.object(setup.tk, "Tk") as root:
-            with self.assertRaises(ValueError):
-                setup._smoke_test(self.home)
-            root.assert_not_called()
+    def test_smoke_test_rejects_nonempty_directory(self):
+        with self.assertRaises(ValueError):
+            setup._smoke_test(self.home)
         self.assertEqual(list(self.home.iterdir()), [self.source])
+
+    def test_smoke_test_runs_headlessly_through_authenticated_api(self):
+        home = self.home / "smoke"
+        home.mkdir()
+        with patch.object(setup.tk, "Tk") as root:
+            setup._smoke_test(home)
+            root.assert_not_called()
+        self.assertTrue((home / "smoke-test.ok").is_file())
+        self.assertTrue((home / "library" / "engram.sqlite").is_file())

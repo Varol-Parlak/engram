@@ -70,7 +70,7 @@ def synchronize(path, records, limit=32, retry=False):
         return index.sync(records, limit=limit)
 
 
-def index_batch(database, path, catalog, reconcile, retry=False, limit=48, epoch=None):
+def index_batch(database, path, catalog, reconcile, retry=False, limit=48, epoch=None, *, cancelled=None):
     """Resume from the sidecar queue without rereading the entire chat archive."""
     from .store import Store, digest
 
@@ -78,7 +78,8 @@ def index_batch(database, path, catalog, reconcile, retry=False, limit=48, epoch
         epoch = store.ai_epoch() if epoch is None else epoch
 
         def current():
-            return store.ai_available() and store.ai_epoch() == epoch
+            return (not (cancelled and cancelled.is_set()) and store.ai_available()
+                    and store.ai_epoch() == epoch)
 
         if not current():
             raise ValueError("Privacy settings changed during indexing")
@@ -91,6 +92,8 @@ def index_batch(database, path, catalog, reconcile, retry=False, limit=48, epoch
 
         @lru_cache(maxsize=2)
         def load(key):
+            if cancelled and cancelled.is_set():
+                raise ValueError("Indexing was cancelled")
             if key in catalog:
                 return catalog[key]
             return store.ai_body(key[2:]) if key.startswith("r:") else ""
@@ -98,9 +101,25 @@ def index_batch(database, path, catalog, reconcile, retry=False, limit=48, epoch
         if retry:
             index.retry_failed()
         if reconcile:
-            digests = {key: digest(body) for (rid,) in store.db.execute("SELECT id FROM revisions")
-                       if (body := load(key := "r:" + rid)).strip()}
+            # Release SQLite's read lock between batches. Holding a cursor
+            # throughout a large import would block edits and privacy changes.
+            digests = {}
+            last = 0
+            end = store.db.execute("SELECT COALESCE(MAX(rowid),0) FROM revisions").fetchone()[0]
+            while last < end:
+                rows = store.db.execute(
+                    "SELECT rowid,id FROM revisions WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT 512",
+                    (last, end)).fetchall()
+                if not rows:
+                    break
+                for last, rid in rows:
+                    key = "r:" + rid
+                    body = load(key)
+                    if body.strip():
+                        digests[key] = digest(body)
             digests.update({key: digest(body) for key, body in catalog.items()})
+            if not current():
+                raise ValueError("Privacy settings changed during indexing")
             index.reconcile(digests, load)
         return index.embed_pending(load, limit, guard=current)
 

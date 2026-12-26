@@ -1,17 +1,15 @@
+import argparse
 import os
 from pathlib import Path
 import sys
-import tkinter as tk
-from tkinter import messagebox
 
-from engram import appearance, web_desktop
-from engram.app import App
+from engram import web_desktop, windows
 
 
-def main():
+def main(*, tray=False):
     home = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local/share")) / "Engram"
     home.mkdir(parents=True, exist_ok=True)
-    # Two independent projections must never write changes to the same library.
+    # Two independent services must never write changes to the same library.
     with (home / "session.lock").open("a+b") as session:
         if sys.platform == "win32":
             import msvcrt
@@ -19,19 +17,17 @@ def main():
             try:
                 msvcrt.locking(session.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError:
-                root = tk.Tk()
-                root.withdraw()
-                messagebox.showinfo("Engram", "Engram is already open. Use Ctrl+Alt+Space or the tray icon.")
-                root.destroy()
+                if not tray and not windows.show_running(home):
+                    import ctypes
+                    ctypes.windll.user32.MessageBoxW(
+                        None, "Engram is already running. Use the tray icon or Ctrl+Alt+Space.",
+                        "Engram", 0x40,
+                    )
                 return
-        if "--tk" in sys.argv or "--tray" in sys.argv:
-            appearance.enable_dpi_awareness()
-            root = tk.Tk()
-            App(root, home, tray="--tray" in sys.argv)
-            root.mainloop()
-        else:
-            web_desktop.run(home)
+        web_desktop.run(home, tray=tray)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Open Engram.")
+    parser.add_argument("--tray", action="store_true", help="Start in the Windows notification area.")
+    main(tray=parser.parse_args().tray)

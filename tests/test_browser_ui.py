@@ -1,12 +1,10 @@
 from contextlib import closing
 from pathlib import Path
 import tempfile
-import tkinter as tk
-from tkinter import ttk
-from types import SimpleNamespace
 import unittest
 
-from engram.browser_ui import ALL_PROVIDERS, Browser, _catalog
+from engram.conversation_catalog import ALL_PROVIDERS, _catalog
+from engram.web_server import EngramService
 from engram.store import Store
 
 
@@ -37,75 +35,33 @@ class BrowserDataTests(unittest.TestCase):
                                   ["Prompt one", "Prompt two", "Legacy prompt"])
 
 
-class BrowserTkTests(unittest.TestCase):
+class ConversationScreenTests(unittest.TestCase):
     def setUp(self):
-        try:
-            self.root = tk.Tk()
-        except tk.TclError as exc:
-            self.skipTest(f"Tk display unavailable: {exc}")
-        self.root.attributes("-alpha", 0)
-        self.root.geometry("940x510")
-        self.addCleanup(self.root.destroy)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.store = Store(Path(directory.name) / "browser.sqlite")
-        self.addCleanup(self.store.close)
-        self.calls = []
-        self.app = SimpleNamespace(store=self.store,
-                                   import_chat=lambda: self.calls.append("import"),
-                                   evidence=lambda rid, quote: self.calls.append((rid, quote)))
-        self.notebook = ttk.Notebook(self.root)
-        self.notebook.pack(fill="both", expand=True)
+        self.service = EngramService(Path(directory.name), local_ai=False, background=False)
+        self.addCleanup(self.service.close)
 
-    def _open_browser(self):
-        browser = Browser(self.notebook, self.app)
-        self.notebook.add(browser, text="Conversations")
-        self.root.update()
-        return browser
-
-    def test_empty_browser_refreshes_after_external_import(self):
-        browser = self._open_browser()
-        self.assertEqual(browser.title.cget("text"), "No conversations yet")
-        header = browser.winfo_children()[0]
-        next(widget for widget in header.winfo_children() if isinstance(widget, ttk.Button)).invoke()
-        self.assertEqual(self.calls, ["import"])
-
-        with closing(Store(self.store.path)) as importing:
+    def test_empty_catalog_refreshes_after_external_import(self):
+        self.assertFalse(self.service.get_conversations()["conversations"])
+        with closing(Store(self.service.db_path)) as importing:
             capture(importing, "gemini://activity/fresh", "A fresh prompt")
-        browser.refresh()
-        self.assertIn("Standalone prompt", browser.details.cget("text"))
-        self.assertIn("A fresh prompt", browser.transcript.get("1.0", "end"))
+        group, = self.service.get_conversations()["conversations"]
+        self.assertEqual(group["summary"], "Standalone prompt")
+        self.assertEqual(group["turns"][0]["body"], "A fresh prompt")
 
     def test_filters_transcript_and_opens_exact_selected_turn(self):
         prefix = "chatgpt://conversation/topic/Design"
-        capture(self.store, f"{prefix}#turn-1", "First prompt")
         body = "Exact wording.\n\nNext line."
-        reply = capture(self.store, f"{prefix}#turn-2", body, speaker="assistant")
-        capture(self.store, "claude://conversation/another/Another#turn-1", "Another conversation")
-        browser = self._open_browser()
-        browser.query.set("NEXT line")
-        browser._focus_results(None)
-        self.assertEqual(browser.count.cget("text"), "1 result")
-        self.assertIn("Assistant  ·  Turn 2", browser.transcript.get("1.0", "end"))
-        browser.turn_picker.current(1)
-        browser._open_source()
-        self.assertEqual(self.calls, [(reply, body)])
-        self.assertGreater(browser.transcript.winfo_width(), browser.table.winfo_width())
-        self.assertGreater(browser.transcript.winfo_height(), 250)
-        capture(self.store, "unrelated.txt", "An unrelated note")
-        browser.refresh()
-        self.assertEqual(browser.turn_picker.current(), 1)
-
-        location = browser.transcript.tag_ranges("turn_1")[0]
-        x, y, _, _ = browser.transcript.bbox(location)
-        browser.turn_picker.current(0)
-        browser._click_source(SimpleNamespace(x=x + 1, y=y + 1))
-        self.assertEqual(self.calls, [(reply, body), (reply, body)])
-
-        browser.provider.set("Claude")
-        browser._apply_filters()
-        self.assertEqual(browser.title.cget("text"), "No matching conversations")
-        self.assertTrue(browser.open.instate(["disabled"]))
+        with closing(Store(self.service.db_path)) as store:
+            capture(store, f"{prefix}#turn-1", "First prompt")
+            reply = capture(store, f"{prefix}#turn-2", body, speaker="assistant")
+            capture(store, "claude://conversation/another/Another#turn-1", "Another conversation")
+        group, = self.service.get_conversations("NEXT line")["conversations"]
+        turn = group["turns"][1]
+        self.assertEqual((turn["role"], turn["turn"], turn["id"]), ("Assistant", 2, reply))
+        self.assertEqual(self.service.get_evidence(turn["id"])["body"], body)
+        self.assertFalse(self.service.get_conversations("NEXT line", "Claude")["conversations"])
 
 
 def capture(store, origin, body, *, path=None, speaker="user"):

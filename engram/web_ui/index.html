@@ -72,10 +72,11 @@
           <span>Import chats</span>
         </button>
 
-        <div class="sidebar-status" id="sidebar-status">
+        <button type="button" class="sidebar-status" id="sidebar-status" title="View capture and AI status">
           <span class="status-dot" id="status-dot"></span>
           <span class="status-text" id="sidebar-status-text">Ready</span>
-        </div>
+        </button>
+        <span class="sidebar-notice" id="sidebar-notice" role="status"></span>
 
         <div class="sidebar-tools">
           <button type="button" class="icon-btn" id="theme-btn" title="Toggle theme (Ctrl+Shift+D)">
@@ -85,7 +86,8 @@
             <span data-icon="keyboard"></span>
           </button>
           <span class="spacer"></span>
-          <span class="sidebar-notice" id="sidebar-notice"></span>
+          <button type="button" class="btn btn-sm btn-ghost hidden" id="tray-btn" title="Hide in the system tray (Esc)">Hide</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="exit-btn" title="Exit Engram and stop background work">Exit</button>
         </div>
       </div>
     </aside>

@@ -1,13 +1,11 @@
-"""Ask a question, follow a source and clear the transient conversation on Windows."""
+"""Verify retrieval, answer generation and the evidence link in a temporary library."""
 import argparse
 from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import tkinter as tk
 from unittest.mock import patch
 
-from engram.app import App
-from tests.live_ai_smoke import wait
+from engram.web_server import EngramWebServer
 
 
 def run(live=False):
@@ -16,30 +14,18 @@ def run(live=False):
     with TemporaryDirectory() as work, patch("engram.windows.on_battery", return_value=True), (
         nullcontext() if live else patch("engram.questions.answer_model.answer", return_value=[claim])
     ):
-        root = tk.Tk()
-        root.withdraw()
-        app = App(root, Path(work), shell=False, local_ai=True)
-        app.errors = []
-        root.report_callback_exception = lambda *args: app.errors.append(args[1])
-        try:
-            app.store.capture("idea.md", text)
-            app.show_ask()
-            app.ask.query.set("Which roof material was chosen for the Cedar greenhouse?")
-            app.ask.send.invoke()
-            wait(app, lambda: app.ask.pending is None)
-            assert app.ask.history, app.ask.status.get()
-            assert "copper" in app.ask.history[-1][1].lower()
-            app.ask.open_source.invoke()
-            root.update()
-            popup, = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
-            assert popup.title() == "Stored evidence"
-            popup.destroy()
-            app.ask.clear()
-            assert not app.ask.history and not app.ask.passages
-            assert not app.errors, app.errors
-        finally:
-            app.close()
-    print("Question, cited answer, source navigation and clearing passed", "(live)" if live else "(mocked)")
+        with EngramWebServer(Path(work), background=False) as server:
+            app = server.service
+            rid = app._run(lambda: app.store.capture("idea.md", text))
+            response = app.ask_question("Which roof material was chosen for the Cedar greenhouse?")
+            assert response["claims"], response["error"]
+            answer = response["claims"][0]
+            assert "copper" in answer["text"].lower()
+            source = response["sources"][answer["source"] - 1]
+            assert source["revision_id"] == rid
+            assert answer["quote"] in app.get_evidence(rid)["body"]
+            assert app.get_state()["revisions_count"] == 1
+    print("Question, cited answer and source lookup passed", "(live)" if live else "(mocked)")
 
 
 if __name__ == "__main__":

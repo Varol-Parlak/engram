@@ -1,13 +1,15 @@
-"""Launch Engram's modern minimalist web UI inside a centered native app window."""
+"""Own the local service, Windows tray, and dedicated Engram browser window."""
 import ctypes
 from ctypes import wintypes
 import json
+import logging
 from pathlib import Path
 import subprocess
 import sys
 import time
 import webbrowser
 
+from . import windows
 from .web_server import EngramWebServer
 
 
@@ -90,70 +92,146 @@ def _centered_window_bounds(width: int = 1260, height: int = 820) -> tuple[int, 
     return 80, 60, width, height
 
 
-def _center_window_when_ready(x: int, y: int, w: int, h: int, timeout: float = 3.0) -> None:
-    """Wait briefly for the Engram Chrome/Edge app window and center it via Win32."""
-    if sys.platform != "win32":
-        return
-    try:
-        user32 = ctypes.windll.user32
-        enum_proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        deadline = time.monotonic() + timeout
-        found = []
+class _NativeWindow:
+    """Only control a window belonging to a dedicated browser we started."""
 
-        def callback(hwnd, _lparam):
-            if not user32.IsWindowVisible(hwnd):
-                return True
-            title = ctypes.create_unicode_buffer(128)
-            user32.GetWindowTextW(hwnd, title, len(title))
-            if title.value != "Engram":
-                return True
-            cls = ctypes.create_unicode_buffer(64)
-            user32.GetClassNameW(hwnd, cls, len(cls))
-            if cls.value == "Chrome_WidgetWin_1":
-                found.append(hwnd)
+    def __init__(self):
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        bind = windows._bind
+        boolean, hwnd, integer = wintypes.BOOL, wintypes.HWND, ctypes.c_int
+        self.callback = ctypes.WINFUNCTYPE(boolean, hwnd, wintypes.LPARAM)
+        self.enumerate = bind(user32, "EnumWindows", boolean, self.callback, wintypes.LPARAM)
+        self.visible = bind(user32, "IsWindowVisible", boolean, hwnd)
+        self.iconic = bind(user32, "IsIconic", boolean, hwnd)
+        self.owner = bind(user32, "GetWindowThreadProcessId", wintypes.DWORD, hwnd,
+                          ctypes.POINTER(wintypes.DWORD))
+        self.title = bind(user32, "GetWindowTextW", integer, hwnd, wintypes.LPWSTR, integer)
+        self.name = bind(user32, "GetClassNameW", integer, hwnd, wintypes.LPWSTR, integer)
+        self.move = bind(user32, "SetWindowPos", boolean, hwnd, hwnd, integer, integer,
+                         integer, integer, wintypes.UINT)
+        self.show = bind(user32, "ShowWindowAsync", boolean, hwnd, integer)
+        self.focus = bind(user32, "SetForegroundWindow", boolean, hwnd)
+        self.post = bind(user32, "PostMessageW", boolean, hwnd, wintypes.UINT,
+                         wintypes.WPARAM, wintypes.LPARAM)
+
+    def matches(self, hwnd, pids):
+        pid = wintypes.DWORD()
+        self.owner(hwnd, ctypes.byref(pid))
+        if pid.value not in pids:
+            return False
+        title = ctypes.create_unicode_buffer(128)
+        name = ctypes.create_unicode_buffer(64)
+        self.title(hwnd, title, len(title))
+        self.name(hwnd, name, len(name))
+        return name.value == "Chrome_WidgetWin_1" and title.value == "Engram"
+
+    def find(self, pids):
+        result = None
+
+        def visit(hwnd, _):
+            nonlocal result
+            if self.visible(hwnd) and self.matches(hwnd, pids):
+                result = hwnd
                 return False
             return True
 
-        cb = enum_proc_type(callback)
-        while time.monotonic() < deadline:
-            found.clear()
-            user32.EnumWindows(cb, 0)
-            if found:
-                user32.SetWindowPos(found[0], 0, x, y, w, h, _SWP_NOZORDER | _SWP_NOACTIVATE)
+        self.enumerate(self.callback(visit), 0)
+        return result
+
+    def restore(self, hwnd):
+        self.show(hwnd, 9 if self.iconic(hwnd) else 5)  # SW_RESTORE or SW_SHOW
+        self.focus(hwnd)
+
+
+class _Desktop:
+    def __init__(self, home, server):
+        self.home = home
+        self.profile = home / "ui-profile"
+        self.server = server
+        self.service = server.service
+        self.browser = find_app_browser()
+        self.native = _NativeWindow() if self.browser and sys.platform == "win32" else None
+        self.bounds = _centered_window_bounds()
+        self.processes = []
+        self.hwnd = None
+        self.launch_until = 0.0
+        self.shell = None
+
+    def _window(self):
+        # A browser may hand a new window to its still-running profile process.
+        self.processes = [p for p in self.processes if p.poll() is None]
+        pids = {p.pid for p in self.processes}
+        if self.hwnd and not self.native.matches(self.hwnd, pids):
+            self.hwnd = None
+        if not self.hwnd and self.native and pids:
+            self.hwnd = self.native.find(pids)
+            if self.hwnd:
+                self.native.move(self.hwnd, None, *self.bounds, _SWP_NOZORDER | _SWP_NOACTIVATE)
+                self.launch_until = 0.0
+        self.service.tray_available = bool(self.shell and self.hwnd)
+        return self.hwnd
+
+    def show(self, *, search=True):
+        self.service.hide_event.clear()
+        if self._window():
+            self.service.search_requested.set()
+            self.native.restore(self.hwnd)
+            return
+        if self.processes and time.monotonic() < self.launch_until:
+            if search:
+                self.service.search_requested.set()
+            return
+        url = self.server.url + ("#search" if search else "")
+        if self.browser:
+            x, y, w, h = self.bounds
+            try:
+                if not self.processes:
+                    _configure_profile_prefs(self.profile)
+                self.processes.append(subprocess.Popen([
+                    self.browser, f"--app={url}", f"--window-size={w},{h}",
+                    f"--window-position={x},{y}", f"--user-data-dir={self.profile}",
+                    "--disable-features=Translate,TranslateUI", "--disable-background-mode",
+                    "--no-first-run", "--no-default-browser-check",
+                ]))
+                self.launch_until = time.monotonic() + 5
                 return
-            time.sleep(0.08)
-    except Exception:
-        pass
+            except OSError:
+                logging.getLogger(__name__).warning("Could not open the dedicated browser window.")
+                self.browser = None
+        if not webbrowser.open(url):
+            raise OSError("Could not open Engram. Install Edge or Chrome and try again.")
+
+    def run(self, *, tray):
+        try:
+            self.shell = windows.start_shell(self.home, self.show, self.service.request_shutdown)
+        except OSError as error:
+            logging.getLogger(__name__).warning("Could not start the Windows tray: %s", error)
+            self.service.notice = "Tray unavailable. Use Exit to stop Engram."
+        try:
+            if not (tray and self.shell):
+                self.show(search=False)
+            while not self.service._shutdown_event.wait(0.05):
+                if self.shell:
+                    self.shell.poll()
+                if self.service.hide_event.is_set():
+                    self.service.hide_event.clear()
+                    if self.shell and self._window():
+                        self.native.show(self.hwnd, 0)  # SW_HIDE keeps the page and drafts alive.
+                if self.launch_until and time.monotonic() < self.launch_until:
+                    self._window()
+                if not self.shell and self.browser and not any(p.poll() is None for p in self.processes):
+                    break
+        finally:
+            if self.shell:
+                self.shell.close()
+            if self._window():
+                # Ask the app window to close gracefully, never terminate an entire browser.
+                self.native.post(self.hwnd, windows._WM_CLOSE, 0, 0)
 
 
-def run(home: Path, *, local_ai: bool = True) -> int:
-    """Start the local server and open Engram in a centered chromeless window."""
+def run(home: Path, *, local_ai: bool = True, tray: bool = False) -> int:
+    """Keep one service alive across window closes while a tray icon is present."""
     home = Path(home)
-    profile = home / "ui-profile"
-    profile.mkdir(parents=True, exist_ok=True)
-    _configure_profile_prefs(profile)
-    x, y, w, h = _centered_window_bounds(1260, 820)
     with EngramWebServer(home, local_ai=local_ai) as server:
-        browser = find_app_browser()
-        if browser:
-            args = [
-                browser,
-                f"--app={server.url}",
-                f"--window-size={w},{h}",
-                f"--window-position={x},{y}",
-                f"--user-data-dir={profile}",
-                "--disable-features=Translate,TranslateUI",
-                "--no-first-run",
-                "--no-default-browser-check",
-            ]
-            proc = subprocess.Popen(args)
-            _center_window_when_ready(x, y, w, h)
-            while proc.poll() is None and not server.service._shutdown_event.is_set():
-                time.sleep(0.25)
-            if proc.poll() is None:
-                proc.terminate()
-        else:
-            webbrowser.open(server.url)
-            while not server.service._shutdown_event.is_set():
-                time.sleep(0.25)
+        _Desktop(home, server).run(tray=tray)
     return 0

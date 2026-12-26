@@ -34,7 +34,7 @@ Use one eligibility check for all AI access. Apply it before embedding, selectin
 
 Replace the shared processed flag with durable work records by source revision, operation and policy version. Record pending work with the capture or derive it reliably from saved captures. Record accepted changes and successful completion together. A valid empty result means no memory was needed. A malformed answer or one where every candidate failed validation must remain visible for recovery.
 
-Update `jobs.py` and `app.py`. Track generation and embedding availability separately. Prioritize interactive Ask over short background batches while giving pending work regular turns. Use bounded retries for temporary failures. Isolate bad inputs and show a reason and Retry control. Invalidate old requests when the model, privacy settings or library changes.
+Update `jobs.py` and `web_server.py`. Track generation and embedding availability separately. Prioritize interactive Ask over short background batches while giving pending work regular turns. Use bounded retries for temporary failures. Isolate bad inputs and show a reason and Retry control. Invalidate old requests when the model, privacy settings or library changes.
 
 Replace the rules fallback in background review and Reprocess. Retire the runtime switch between rules and model hints. Keep controls for capture and background AI work separate. Audit `interpret.py`, `policy.py`, `memory.py` and `patterns.py` so Connections and optional automation cannot assign meaning by keywords. Keep literal search, structured parsing, privacy checks and historical event replay.
 
@@ -72,11 +72,11 @@ Record which fields and evidence each automatic action changed. Undo through a n
 
 **Outcome.** The dashboard, project timeline, Connections, generated Markdown and Ask agree about what happened and what remains open.
 
-Update profiles from the project folder binding, local commit IDs, README revisions and linked memories. Use `monitor.py`, `project_watch.py` and `timeline.py` to summarize new observations. Keep old branch observations historical. Do not infer a release or a personal decision from a commit subject.
+Update profiles from the project folder binding, local commit IDs, README revisions and linked memories. Use `monitor.py`, `web_server.py` and `timeline.py` to summarize new observations. Keep old branch observations historical. Do not infer a release or a personal decision from a commit subject.
 
 Use the local activity record to retrieve examples of corrections. Keep exact edits binding on the affected field. Treat other examples as guidance. Deduplicate repeated evidence, distinguish ordinary preferences from sensitive facts and remove withdrawn evidence from profiles and examples.
 
-In `organize_ui.py`, show the current item, proposed action, dates, sources and reason for review. Offer update, attach evidence, choose another target, create separately or dismiss when appropriate. In Activity, expose each change, evidence and undo. In `dashboard.py` and `views.py`, count a task once and show uncertain progress without hiding it.
+In `web_ui/app.js`, show the current item, proposed action, dates, sources and reason for review. Offer update, attach evidence, choose another target, create separately or dismiss when appropriate. In Activity, expose each change, evidence and undo. In `dashboard.py` and `views.py`, count a task once and show uncertain progress without hiding it.
 
 In `ask_retrieval.py` and `answer_model.py`, identify the requested subject, speaker, time and condition. Retrieve eligible sources and relevant graph neighbors. Check that each answer addresses the question and preserves the speaker’s intent. Accept a clear fragment or paraphrased question. For comparisons, cite every input and verify the requested calculation. If only part is supported, answer that part and identify what is missing.
 

@@ -13,7 +13,7 @@ Keep project filing under manual review until the release checks pass. The [benc
 
 - [ ] Compare classification and Ask on the same machine under matched load. Investigate the increase in median classification time from 1.15 to 3.99 seconds and median Ask time from 1.95 to 3.10 seconds. Record p95, queue delay, missed items and reviews per 100 notes.
 - [ ] Test real Ollama outages in a disposable environment before capture, during inference and before writes. Restart Engram and recover once per job. Repeat with only Nomic unavailable. Verify a malformed input cannot stall the queue.
-- [ ] Install and restore on a clean Windows machine. Check old backups, exclusions, AI pause, rescan interruption, rollback and both desktop interfaces.
+- [ ] Install and restore on a clean Windows machine. Check old backups, exclusions, AI pause, rescan interruption, rollback, tray launch and browser fallback.
 
 ## 3. Validate automatic actions and run the local trial
 

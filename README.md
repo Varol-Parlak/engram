@@ -2,11 +2,11 @@
 
 A local Windows notebook for finding and organizing Turkish and English notes, AI conversations and projects. This is a development build. Real export compatibility and day-to-day use still need validation.
 
-Engram opens its local web interface in an Edge or Chrome app window when available. It uses the default browser as a fallback. Run `python -m engram --tk` or `EngramSetup.exe --portable --tk` for the classic desktop interface. Tray mode also uses the classic interface. See the [release plan](plan.md) for outstanding checks.
+Engram uses one desktop interface for normal and tray launches. It opens a dedicated Edge or Chrome window when available and falls back to your default browser. A local Python service manages the library, capture, AI jobs and Windows tray. It serves the interface on this PC only. Upgrading uses the existing library, settings and pending jobs. Remove the old `--tk` option from any custom shortcuts. See the [release plan](plan.md) for outstanding checks.
 
 ## Import AI conversations
 
-Use **Import AI conversations** at the top of the window or press Ctrl+I. Select a local JSON file or supported ZIP. Engram reports how many messages it added, recognized as duplicates, skipped or failed to read. It records dates, thread identity when supplied, and speaker roles. **Conversations** searches transcripts and filters by provider. Select a turn to open the saved source. Branches appear in parent-first order. Gemini activity entries without thread information appear individually.
+Use **Import chats** in the sidebar or press Ctrl+I. Select a local JSON file or supported ZIP. Engram reports how many messages it added, recognized as duplicates, skipped or failed to read. It records dates, thread identity when supplied, and speaker roles. **Conversations** searches transcripts and filters by provider. Select a turn to open the saved source. Branches appear in parent-first order. Gemini activity entries without thread information appear individually.
 
 Supported inputs include ChatGPT mapping exports, Claude chat messages, English and Turkish Gemini activity prompts and messages with explicit roles. Import reads text only. It excludes hidden, system, tool and summary records in recognized formats. Activity exports may include only prompts. Missing IDs make it harder to distinguish edited, repeated and reordered messages. Review the coverage report before assuming an export is complete.
 
@@ -31,9 +31,9 @@ For larger contexts, check `ollama ps` with both models loaded, inspect the serv
 * **Search** combines words, common Turkish endings, bilingual concepts and Nomic vectors. A quoted phrase searches the literal sequence, ignoring case and accents. The word results appear first while the vector lookup runs.
 * **Ask Engram** (Ctrl+K) answers questions in English or Turkish using your library. Choose a project and dates to narrow the evidence. Try “What changed in the last month?” or “Son bir ayda neler değişti?” Select a citation to inspect the stored passage. Engram checks that each quote appears in its source. The model can still misinterpret evidence. Follow-ups use recent conversation context. Clear the session to start over. Ask sessions are held in memory and excluded from the searchable library.
 * **Connections → Find connections** displays recorded links and repeated wording. Compare the passages before combining evidence. **Projects → Links** lists related memories and lets you reject a link. **Review → Activity** shows changes and undo history.
-* **Suggest for review** queues the selected message for local analysis. New messages enter a durable queue automatically. The classifier can extract several claims from a note, consult earlier turns on the same branch, compare up to three projects and use relevant active corrections. Assistant suggestions stay attributed to the assistant. The model may leave a note in the archive without creating a suggestion.
+* **Search → Suggest** queues the selected message for local analysis. New messages enter a durable queue automatically. The classifier can extract several claims from a note, consult earlier turns on the same branch, compare up to three projects and use relevant active corrections. Assistant suggestions stay attributed to the assistant. The model may leave a note in the archive without creating a suggestion.
 * **Status** shows generation and embedding health separately. If Ollama stops, capture and manual search continue. Failed inputs have a reason and retry action. **Pause background AI** leaves capture and interactive questions available. **Analyze older sources** previews eligible inputs by source, project and date, with a sampled token estimate. Leave filters blank for all eligible unprocessed records. You can pause, resume or cancel a pass. Its suggestions always go to Review.
-* The bottom bar shows indexing progress. Resume capture after a restore. Automatic indexing waits for AC power and lower load. Use **Status → Retry indexing** after fixing a model problem.
+* The sidebar and **Status** show indexing progress. Resume capture after a restore. Automatic indexing waits for AC power and lower load. Use **Status → Retry indexing** after fixing a model problem.
 
 The authoritative `engram.sqlite` contains the original text and events. A separate `vectors.sqlite3` maps overlapping chunks of imported user and assistant text, reference documents, cards and reviewed items to normalized float32 vectors. Standard chunks are up to 1,400 characters with 200 characters of overlap. Search compares cosine similarity locally. Backups omit the disposable vector database. A purge or restore clears the index for rebuilding. Protect both files as private data.
 
@@ -53,7 +53,11 @@ Press F1 for shortcuts, Ctrl+1 through Ctrl+8 for the tabs in order, or Ctrl+Tab
 
 In **Status**, choose a folder containing UTF-8 text or Markdown. No folders are selected initially. The first folder is the phone inbox. Set exclusion patterns such as `private/**` before adding a folder. Sync is external. Keep files available offline and use a provider you trust.
 
-Engram checks approved folders about every five seconds and waits for two stable observations before reading. Search opens stored passages, including historical and deleted versions. Dates marked ? come from filesystem timestamps. Use Ctrl+Alt+Space anywhere on Windows, Ctrl+L in the app and Down to enter the results. Closing to the tray keeps capture running. **Exit** stops it.
+Engram checks approved folders about every five seconds and waits for two stable observations before reading. Search keeps historical and deleted versions available. A question mark indicates an estimated date. When a note moves, Search shows its current path alongside the original source. After a capture change, run **Find connections** again to compare the updated library.
+
+Use Ctrl+Alt+Space anywhere on Windows, Ctrl+L in the app and Down to enter the results. Browser tabs may reserve some shortcuts.
+
+Run `python -m engram --tray` or `EngramSetup.exe --tray` to start in the Windows notification area. When the tray is available, **Hide** or Escape keeps your current page and drafts in the dedicated window. Closing the window keeps capture and AI running, and reopening from the tray loads a fresh page. Use **Exit** in the sidebar or tray to stop Engram completely. In a fallback browser, use **Exit** before closing the tab.
 
 Local data lives in `%LOCALAPPDATA%\Engram`. Protect it with disk encryption. Automatic snapshots keep up to seven daily copies on the same disk while running on AC without heavy load. Use **Back up** to keep a separate copy elsewhere. **Restore** saves the previous database, pauses capture and requires choosing sources again.
 
@@ -83,18 +87,19 @@ All switches start off. **Status → Automation** shows separate counts for elig
 
 ## Test and measure
 
-Use Python 3.12 or later with SQLite and Tk. No accounts or model downloads are required.
+Use Python 3.12 or later with SQLite and Tk for native file pickers and installer prompts. The browser smoke test requires Edge or Chrome. The optional Windows smoke test briefly opens a dedicated window and registers the search shortcut. Exit any running copy before testing the shortcut. These checks use disposable libraries and require no accounts or model downloads.
 
 ```powershell
 python -m unittest discover -v
-python -m tests.desktop_smoke
-python -m tests.ai_desktop_smoke
+python -m tests.ask_smoke
+python -m tests.browser_smoke
+python -m tests.windows_smoke
 python -m engram.benchmark --split tune
 python -m engram.benchmark
 python -m tests.rag_benchmark
 ```
 
-Run `python -m engram.benchmark --live` for the legacy Qwen baseline and `python -m engram.benchmark --current` for the current classifier on the original labels. Offline rules and the old Qwen classifier remain available for regression comparisons only. The [release scorecard](docs/memory-results.md) includes commands for the new bilingual cases and connected-answer probes.
+Run `python -m engram.benchmark --live` for the legacy Qwen baseline and `python -m engram.benchmark --current` for the current classifier on the original labels. Offline rules and the old Qwen classifier remain available for regression comparisons only. Use `python -m tests.connected_benchmark` for the live connected-answer probes. The [release scorecard](docs/memory-results.md) includes the bilingual cases.
 
 **Review → Local trial** starts an optional seven-day measurement window. Review time measures elapsed time while the selected proposal is displayed, including pauses before you act. Up to 500 date and duration pairs stay in local settings. Open the report again to inspect skipped inputs. The read-only command `python -m engram.trial PATH_TO_ENGRAM_SQLITE` reports aggregates and sampled revision IDs. No real trial data belongs in this repository.
 

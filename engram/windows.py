@@ -3,6 +3,7 @@
 from collections import deque
 import ctypes
 from ctypes import wintypes
+import hashlib
 import logging
 from pathlib import Path
 import subprocess
@@ -14,6 +15,9 @@ import time
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _WM_HOTKEY = 0x0312
 _WM_TRAY = 0x8001
+_WM_SHOW = 0x8002
+_WM_CLOSE = 0x0010
+_WM_ENDSESSION = 0x0016
 _WM_LBUTTONUP = 0x0202
 _WM_RBUTTONUP = 0x0205
 _SHOW = 1
@@ -24,7 +28,6 @@ _VK_SPACE = 0x20
 _NIM_ADD = 0
 _NIM_DELETE = 2
 _NIF_MESSAGE_ICON_TIP = 0x0001 | 0x0002 | 0x0004
-_POLL_MS = 50
 _CPU_LIMIT = 85
 _MEMORY_LIMIT = 90
 
@@ -81,17 +84,31 @@ def _bind(dll, name, result, *arguments):
     return function
 
 
+def _shell_name(home: Path) -> str:
+    # Stable across launches, distinct for each library, without publishing its path.
+    key = str(home.resolve()).casefold().encode("utf-8")
+    return "EngramShell_" + hashlib.sha256(key).hexdigest()[:24]
+
+
+def show_running(home: Path) -> bool:
+    """Ask the shell holding this library's session lock to show itself."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    find = _bind(user32, "FindWindowW", wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR)
+    post = _bind(user32, "PostMessageW", wintypes.BOOL, wintypes.HWND, wintypes.UINT,
+                 wintypes.WPARAM, wintypes.LPARAM)
+    hwnd = find(_shell_name(home), None)
+    return bool(hwnd and post(hwnd, _WM_SHOW, 0, 0))
+
+
 class _WindowsShell:
-    def __init__(self, root, on_show, on_exit):
-        self.root = root
+    def __init__(self, home, on_show, on_exit):
         self.callbacks = {_SHOW: on_show, _EXIT: on_exit}
         self.events = deque()
-        self.timer = None
         self.closed = False
         self.hwnd = None
         self.hotkey = False
         self.icon = None
-        self.class_name = f"EngramShell_{id(self):x}"
+        self.class_name = _shell_name(home)
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         shell32 = ctypes.WinDLL("shell32", use_last_error=True)
@@ -137,7 +154,6 @@ class _WindowsShell:
             self.hotkey = bool(self.user32.RegisterHotKey(self.hwnd, _HOTKEY, _CTRL_ALT_NOREPEAT, _VK_SPACE))
             if not self.hotkey:
                 logging.getLogger(__name__).warning("Could not register Ctrl+Alt+Space for Engram")
-            self.timer = self.root.after(_POLL_MS, self._drain_events)
         except BaseException:
             self.close()
             raise
@@ -164,6 +180,10 @@ class _WindowsShell:
         _bind(user32, "TrackPopupMenu", unsigned, wintypes.HMENU, unsigned, integer, integer,
               integer, hwnd, ctypes.POINTER(wintypes.RECT))
         _bind(user32, "PostMessageW", boolean, hwnd, unsigned, wintypes.WPARAM, wintypes.LPARAM)
+        msg = ctypes.POINTER(wintypes.MSG)
+        _bind(user32, "PeekMessageW", boolean, msg, hwnd, unsigned, unsigned, unsigned)
+        _bind(user32, "TranslateMessage", boolean, msg)
+        _bind(user32, "DispatchMessageW", ctypes.c_ssize_t, msg)
 
     def _add_icon(self):
         icon = _NotifyIconData(cbSize=ctypes.sizeof(_NotifyIconData), hWnd=self.hwnd,
@@ -176,8 +196,11 @@ class _WindowsShell:
     def _window_proc(self, hwnd, message, wparam, lparam):
         if self.closed:
             return self.user32.DefWindowProcW(hwnd, message, wparam, lparam)
-        if message == _WM_HOTKEY and wparam == _HOTKEY:
+        if message == _WM_SHOW or (message == _WM_HOTKEY and wparam == _HOTKEY):
             self.events.append(_SHOW)
+            return 0
+        if message == _WM_CLOSE or (message == _WM_ENDSESSION and wparam):
+            self.events.append(_EXIT)
             return 0
         if message == _WM_TRAY:
             if lparam == _WM_LBUTTONUP:
@@ -215,37 +238,33 @@ class _WindowsShell:
         finally:
             user32.DestroyMenu(menu)
 
-    def _drain_events(self):
-        self.timer = None
-        try:
-            while self.events and not self.closed:
-                self.callbacks[self.events.popleft()]()
-        finally:
-            if not self.closed:
-                self.timer = self.root.after(_POLL_MS, self._drain_events)
+    def poll(self):
+        """Dispatch native messages, then run callbacks outside the Win32 window procedure."""
+        msg = wintypes.MSG()
+        while not self.closed and self.user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+            self.user32.TranslateMessage(ctypes.byref(msg))
+            self.user32.DispatchMessageW(ctypes.byref(msg))
+        while self.events and not self.closed:
+            self.callbacks[self.events.popleft()]()
 
     def close(self):
         if self.closed:
             return
         self.closed = True
-        try:
-            if self.timer is not None:
-                self.root.after_cancel(self.timer)
-        finally:
-            if self.icon is not None:
-                self.notify(_NIM_DELETE, ctypes.byref(self.icon))
-            if self.hotkey:
-                self.user32.UnregisterHotKey(self.hwnd, _HOTKEY)
-            if self.hwnd:
-                self.user32.DestroyWindow(self.hwnd)
-            self.user32.UnregisterClassW(self.class_name, self.instance)
+        if self.icon is not None:
+            self.notify(_NIM_DELETE, ctypes.byref(self.icon))
+        if self.hotkey:
+            self.user32.UnregisterHotKey(self.hwnd, _HOTKEY)
+        if self.hwnd:
+            self.user32.DestroyWindow(self.hwnd)
+        self.user32.UnregisterClassW(self.class_name, self.instance)
 
 
-def start_shell(root, on_show, on_exit):
-    """Start the Windows tray and global shortcut on Tk's thread; return cleanup."""
+def start_shell(home, on_show, on_exit):
+    """Create the tray and shortcut on the thread that will poll and close them."""
     if sys.platform != "win32":
-        return lambda: None
-    return _WindowsShell(root, on_show, on_exit).close
+        return None
+    return _WindowsShell(home, on_show, on_exit)
 
 
 def on_battery() -> bool:

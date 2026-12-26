@@ -1,11 +1,7 @@
 """Read-only transcripts for locally imported conversation turns."""
 
 import re
-import tkinter as tk
-from tkinter import ttk
 from urllib.parse import unquote
-
-from . import appearance
 
 
 _PROVIDERS = {"chatgpt": "ChatGPT", "claude": "Claude", "messages": "Imported messages"}
@@ -80,69 +76,3 @@ def branch_context(store, revision_id: str, limit=6) -> list[dict]:
         turns.append(dict(row))
         parent = row["parent_id"]
     return turns[::-1]
-
-
-def show_thread(parent, store, revision_id: str):
-    """Open a scrollable transcript with the selected message highlighted."""
-    turns = get_thread(store, revision_id)
-    if not turns:
-        return None
-    selected = next(row for row in turns if row["id"] == revision_id)
-    origin = _ORIGIN.fullmatch(selected["origin"])
-
-    window = tk.Toplevel(parent)
-    window.title("Conversation")
-    window.transient(parent.winfo_toplevel())
-    window.geometry("760x580")
-    window.minsize(540, 360)
-    window.bind("<Escape>", lambda event: window.destroy())
-
-    panel = ttk.Frame(window, padding=(22, 18, 22, 18))
-    panel.pack(fill="both", expand=True)
-    fonts = appearance.resolve_fonts(window)
-    p = appearance.current_palette(window)
-    title = _title(origin)
-    ttk.Label(panel, text=title if len(title) <= 160 else title[:159] + "…",
-              wraplength=540, style="Title.TLabel").pack(anchor="w")
-    ttk.Label(panel, text=f"{_PROVIDERS[origin['provider']]}  ·  {len(turns)} imported "
-                          f"{'turn' if len(turns) == 1 else 'turns'}",
-              style="Muted.TLabel").pack(anchor="w", pady=(3, 12))
-
-    body = ttk.Frame(panel, style="Panel.TFrame", padding=1)
-    body.pack(fill="both", expand=True)
-    transcript = tk.Text(body, wrap="word", relief="flat", borderwidth=0, highlightthickness=0,
-                         padx=16, pady=14, spacing2=2, background=p["surface"], foreground=p["text"],
-                         selectbackground=p["selection"], selectforeground=p["text"],
-                         font=fonts["reading_lg"])
-    transcript._engram_framed = True
-    transcript.bind("<FocusIn>", lambda _e: body.configure(style="PanelFocus.TFrame"), add=True)
-    transcript.bind("<FocusOut>", lambda _e: body.configure(style="Panel.TFrame"), add=True)
-    scroll = ttk.Scrollbar(body, orient="vertical", command=transcript.yview)
-    scroll.pack(side="right", fill="y", padx=(0, 1), pady=1)
-    transcript.configure(yscrollcommand=scroll.set)
-    transcript.pack(side="left", fill="both", expand=True)
-    transcript.tag_configure("heading", foreground=p["link"], font=fonts["ui_semibold"],
-                             spacing1=8, spacing3=4, lmargin1=8, lmargin2=8, rmargin=8)
-    transcript.tag_configure("message", spacing3=8, lmargin1=8, lmargin2=8, rmargin=8)
-    transcript.tag_configure("selected", background=p["selection"], foreground=p["text"])
-
-    for index, row in enumerate(turns):
-        if index:
-            transcript.insert("end", "\n")
-        heading_start = transcript.index("end-1c")
-        number = _ORIGIN.fullmatch(row["origin"])["turn"]
-        stamp = row["written"][:10] + (" (estimated)" if row["uncertain"] else "")
-        heading = f"{row['speaker'].capitalize()}  ·  Turn {number}  ·  {stamp}"
-        if row["id"] == revision_id:
-            heading += "  ·  Selected message"
-        transcript.insert("end", heading + "\n", ("heading",))
-        transcript.insert("end", row["body"] + "\n", ("message",))
-        if row["id"] == revision_id:
-            transcript.tag_add("selected", heading_start, "end-1c")
-
-    transcript.tag_raise("sel")
-    transcript.configure(state="disabled")
-    ttk.Button(panel, text="Close", command=window.destroy).pack(anchor="e", pady=(12, 0))
-    transcript.yview("selected.first")
-    transcript.focus_set()
-    return window

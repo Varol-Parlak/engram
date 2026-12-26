@@ -2,25 +2,25 @@
 
 EngramSetup.exe opens a confirmation dialog. Engram.exe in the install
 directory opens the app. --portable opens the app directly with its normal
-storage. --smoke-test PATH runs unattended in an existing empty directory
+storage. --tray starts it hidden, including from a portable copy.
+--smoke-test PATH runs unattended in an existing empty directory
 and writes smoke-test.ok after exercising capture and search.
 """
 
 import argparse
 import ctypes
 from ctypes import wintypes
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from time import monotonic, sleep
 import tkinter as tk
 from tkinter import messagebox
 
 from engram.__main__ import main as run_app
-from engram.app import App
 
 
 def _install_path():
@@ -113,47 +113,21 @@ def _smoke_test(home):
     note = "Synthetic Engram smoke test.\r\nA cobalt lighthouse marks the harbor."
     source.write_bytes(note.encode("utf-8"))
 
-    root = tk.Tk()
-    root.withdraw()
-    try:
-        app = App(root, home, shell=False)
-    except Exception:
-        root.destroy()
-        raise
-
-    def raise_callback_error(_kind, error, traceback):
-        raise error.with_traceback(traceback)
-
-    root.report_callback_exception = raise_callback_error
-    try:
-        app.store.set("roots", [str(inbox.resolve())])
-        # The scanner waits for two matching observations before capturing.
-        deadline = monotonic() + 10
-        for _ in range(2):
-            app.scan_now()
-            while app.busy:
-                root.update()
-                if monotonic() >= deadline:
-                    raise TimeoutError("Synthetic inbox scan timed out.")
-                sleep(0.02)
-        app.find.query.set("cobalt")
-        app.find.refresh()
-        match = app.find.selected()
-        if (len(app.store.revisions()) != 1 or not match
-                or match["offset"] != note.index("A cobalt")
-                or not app.find.preview.tag_ranges("match")
-                or app.jobs.queue.totals()["pending"] != 1
-                or source.read_bytes().decode("utf-8") != note):
-            raise RuntimeError("Synthetic note capture, classification queue or passage search failed.")
-    finally:
-        app.close()
-
-    # Exercise the default web launch path as well as the Tk fallback.
-    from urllib.request import ProxyHandler, build_opener
+    from urllib.request import ProxyHandler, Request, build_opener
     from .web_server import EngramWebServer
 
     client = build_opener(ProxyHandler({}))
-    with EngramWebServer(home, local_ai=False, background=False) as server:
+    library = home / "library"
+
+    def api(path, data=None):
+        body = None if data is None else json.dumps(data).encode("utf-8")
+        request = Request(server.origin + "/api/" + path, data=body, headers={
+            "X-Engram-Token": server.token, "Origin": server.origin, "Content-Type": "application/json",
+        })
+        with client.open(request, timeout=10) as response:
+            return json.load(response)
+
+    with EngramWebServer(library, local_ai=False, background=False) as server:
         with client.open(server.url, timeout=10) as page:
             if server.token not in page.read().decode("utf-8"):
                 raise RuntimeError("Missing web session token.")
@@ -161,6 +135,24 @@ def _smoke_test(home):
             with client.open(server.origin + "/static/" + asset, timeout=10) as response:
                 if not response.read():
                     raise RuntimeError(f"Empty packaged asset {asset}.")
+
+        api("status/folders/add", {"path": str(inbox.resolve())})
+        # Two matching observations are required before capture.
+        server.service._tick_scan()
+        server.service._tick_scan()
+        if (server.service._run(lambda: len(server.service.store.revisions())) != 1
+                or server.service._run(lambda: server.service.queue.totals()["pending"]) != 1
+                or source.read_bytes().decode("utf-8") != note):
+            raise RuntimeError("Synthetic note capture or classification queue failed.")
+
+    with EngramWebServer(library, local_ai=False, background=False) as server:
+        results = api("search?q=cobalt")["results"]
+        if (len(results) != 1 or results[0]["offset"] != note.index("A cobalt")
+                or "cobalt" not in results[0]["passage"] or api("status")["ai_waiting"] != 1):
+            raise RuntimeError("Synthetic passage search or queue persistence failed.")
+        api("shutdown", {})
+        if not server.service._shutdown_event.is_set():
+            raise RuntimeError("The desktop shutdown request failed.")
 
     (home / "smoke-test.ok").write_text("Engram packaged smoke test passed\n", encoding="utf-8")
 
@@ -172,7 +164,6 @@ def main():
     mode.add_argument("--smoke-test", type=Path, metavar="PATH",
                       help="Test note capture and search in an existing empty directory.")
     parser.add_argument("--tray", action="store_true", help="Open Engram in the notification area.")
-    parser.add_argument("--tk", action="store_true", help="Use the classic Tk desktop interface.")
     args = parser.parse_args()
     if args.smoke_test is not None:
         try:
@@ -182,13 +173,15 @@ def main():
                 print(f"Engram smoke test failed ({type(error).__name__}): {error}", file=sys.stderr)
             return 1
         return 0
-    if args.portable or not getattr(sys, "frozen", False):
-        run_app()
+    # A startup entry created from a portable copy points to that executable.
+    # It must not reopen the installer when the user signs in.
+    if args.portable or args.tray or not getattr(sys, "frozen", False):
+        run_app(tray=args.tray)
         return 0
 
     source = Path(sys.executable).resolve()
     target = _install_path()
     if source == target.resolve():
-        run_app()
+        run_app(tray=args.tray)
         return 0
     return _show_installer(source, target)

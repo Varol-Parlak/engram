@@ -1,15 +1,17 @@
 """Local authenticated HTTP + JSON API powering Engram's modern minimalist UI."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
-from pathlib import Path
+import os
+from pathlib import Path, PureWindowsPath
 import secrets
 import sqlite3
 import threading
+from tempfile import TemporaryDirectory
 import time
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -27,11 +29,12 @@ from . import (
     views,
     windows,
 )
-from .browser_ui import ALL_PROVIDERS, PROVIDERS, _catalog
+from .conversation_catalog import ALL_PROVIDERS, PROVIDERS, _catalog
 from .catalog import import_projects
 from .conversations import import_conversations
 from .dashboard import _dashboard_rows, _display
 from .export import export_library
+from .jobs import LocalJobs
 from .library import KINDS as ITEM_KINDS, STATES as ITEM_STATES, Library
 from .model_settings import estimate_tokens
 from .purge import purge
@@ -92,9 +95,18 @@ class EngramService:
         self.local_ai = local_ai
         self._db_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="engram-db")
         self._work_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="engram-work")
-        self._lock = threading.Lock()
+        self._import_lock = threading.Lock()
+        self._watch_cancel = threading.Event()
         self._stop = threading.Event()
         self._shutdown_event = threading.Event()
+        self.hide_event = threading.Event()
+        self.search_requested = threading.Event()
+        self.tray_available = False
+        self._watch_lock = threading.Lock()
+        self._scan_lock = threading.Lock()
+        self.revision = 0
+        self.privacy_revision = 0
+        self.view_conflicts = []
 
         self.notice = "Ready"
         self.problems: list[str] = []
@@ -105,6 +117,8 @@ class EngramService:
         self.importing = False
         self.ai_status = "Local AI disabled" if not local_ai else "Nomic · Waiting for local index"
         self.index_progress = 0
+        self.index_revision = 0
+        self.manual_review = None
         self.model_status = ""
         self.model_warning = ""
         self.scanners: dict[str, Scanner] = {}
@@ -116,45 +130,80 @@ class EngramService:
         self._history_preview = None
         self._watch_due = 0.0
         self._last_scan_due = 0.0
-        self._last_index_due = 0.0
+        self._model_check = None
+        self._ai_readers = 0
 
         def _init_db():
             self.store = Store(self.home / "engram.sqlite")
             self.library = Library(self.store)
             self.queue = WorkQueue(self.store)
             self.queue.recover()
+            self.jobs = LocalJobs(self)
             return self.store.path
 
         self.db_path = self._run(_init_db)
         self.vec_path = self.home / "vectors.sqlite3"
         self._bg_thread = None
+        self._ai_thread = None
         if background:
             self._bg_thread = threading.Thread(target=self._maintenance_loop, daemon=True, name="engram-bg")
             self._bg_thread.start()
+            if local_ai:
+                self._run(lambda: self._schedule_model_check(model_settings.Settings.from_store(self.store).model))
+                self._ai_thread = threading.Thread(target=self.jobs.run, daemon=True, name="engram-ai")
+                self._ai_thread.start()
 
     def _run(self, fn):
         return self._db_pool.submit(fn).result()
 
-    def _views_sync(self):
+    def _views_sync(self, *, confirm=False):
+        # Each saved copy's path includes a content digest. A new edit between
+        # the prompt and the reply needs a fresh confirmation.
+        previous, self.view_conflicts = self.view_conflicts, []
+
+        def approve(copies):
+            paths = list(map(str, copies))
+            if confirm and paths == previous:
+                return True
+            self.view_conflicts = paths
+            return False
+
         try:
-            views.generate_library(self.home / "Views", self.library)
+            views.generate_library(self.home / "Views", self.library, confirm=approve)
             self.notice = f"Saved · Markdown in {self.home / 'Views'}"
         except (OSError, ValueError) as exc:
             self.notice = f"Database saved. Views need attention. {exc}"
 
-    def _changed_locked(self):
+    def _invalidate_findings_locked(self):
+        self.revision += 1
         self.findings.clear()
         self.findings_scanned = False
         self.findings_message = "Library changed. Find connections again."
+
+    def _changed_locked(self):
+        self.jobs.invalidate()
+        self._invalidate_findings_locked()
         self._views_sync()
 
-    def _privacy_changed_locked(self):
-        self.ask_cancel.set()
-        self._history_preview = None
-        self.store.index = None
-        self.library.rebuild()
-        intelligence.prune_excluded(self.store)
-        self._changed_locked()
+    @contextmanager
+    def _privacy_edit(self):
+        # A purge or exclusion can commit before vector or Markdown cleanup
+        # fails. Publish the change even on error, but leave rejected edits alone.
+        before = self.store.ai_epoch()
+        completed = False
+        try:
+            yield
+            completed = True
+        finally:
+            if completed or self.store.ai_epoch() != before:
+                self.privacy_revision += 1
+                self.ask_cancel.set()
+                self._history_preview = None
+                self.store.index = None
+                self._invalidate_findings_locked()
+                self.jobs.invalidate(reset=True)
+                self.library.rebuild()
+                self._views_sync()
 
     def _maintenance_loop(self):
         while not self._stop.wait(1.0):
@@ -166,51 +215,57 @@ class EngramService:
                 except Exception:
                     pass
             if now_mono >= self._watch_due:
-                self._watch_due = now_mono + 300.0
+                # Retry a deferred check promptly once power or load permits it.
+                self._watch_due = now_mono + 5.0
                 try:
                     self._tick_watch(manual=False)
                 except Exception:
                     pass
-            if self.local_ai and now_mono >= self._last_index_due:
-                self._last_index_due = now_mono + 8.0
-                try:
-                    self._tick_index()
-                except Exception:
-                    pass
 
     def _tick_scan(self):
-        if self.busy_scan or self.importing:
+        if self.importing or self._stop.is_set() or not self._scan_lock.acquire(blocking=False):
             return
-        cfg = self._run(lambda: (
-            self.store.get("paused", False),
-            list(self.store.get("roots", [])),
-            list(self.store.get("exclusions", [])),
-        ))
-        paused, roots, exclusions = cfg
-        if paused:
-            self.notice = "Paused · Your saved passages remain searchable."
-            return
-        if not roots:
-            return
-        self.busy_scan = True
+
+        def settings():
+            return (self.store.get("paused", False), list(self.store.get("roots", [])),
+                    list(self.store.get("exclusions", [])))
+
         try:
+            paused, roots, exclusions = self._run(settings)
+            if paused:
+                self.notice = "Paused · Your saved passages remain searchable."
+                return
+            self.busy_scan = bool(roots)
             scans = [(r, self.scanners.setdefault(r, Scanner()).scan(Path(r), exclusions)) for r in roots]
 
             def apply():
+                # Filesystem reads run without the DB lock. Discard scans that lost approval in the meantime.
+                if self.importing or self._stop.is_set() or settings() != (paused, roots, exclusions):
+                    return
                 added, problems, pending = [], [], 0
-                for folder, scan in scans:
-                    added.extend(self.store.reconcile(folder, scan))
-                    problems.extend(scan.problems)
-                    pending += scan.pending
+                # Reconciliation can commit a rename, deletion or reappearance
+                # without adding a revision. Exclude routine last_scan writes.
+                before = self.store.db.total_changes
+                try:
+                    for folder, scan in scans:
+                        added.extend(self.store.reconcile(folder, scan))
+                        problems.extend(scan.problems)
+                        pending += scan.pending
+                finally:
+                    if self.store.db.total_changes != before:
+                        self._invalidate_findings_locked()
+                        self.jobs.invalidate(capture=True)
                 self.problems = problems
                 self.pending_files = pending
-                self.store.set("last_scan", now())
-                if (not windows.on_battery() and not windows.heavy_load()
-                        and self.store.get("last_backup", "")[:10] != now()[:10]
+                if roots:
+                    self.store.set("last_scan", now())
+                    self.notice = (f"{len(added)} new revisions · {pending} settling · "
+                                   f"{len(problems) + len(self.watch_problems)} issues")
+                if (self.store.get("last_backup", "")[:10] != now()[:10]
+                        and not windows.on_battery() and not windows.heavy_load()
                         and self.store.db.execute("SELECT 1 FROM revisions UNION ALL SELECT 1 FROM events LIMIT 1").fetchone()):
                     recovery.daily_backup(self.store, self.home / "backups")
                     self.store.set("last_backup", now())
-                self.notice = f"{len(added)} new revisions · {pending} settling · {len(problems) + len(self.watch_problems)} issues"
 
             self._run(apply)
         except Exception as exc:
@@ -218,54 +273,73 @@ class EngramService:
             self.notice = "Check Status for scan or backup errors."
         finally:
             self.busy_scan = False
+            self._scan_lock.release()
+
+    def _reset_watch(self):
+        # The event identifies the approved settings and stops discovery between
+        # projects. Never reuse it if the same folder is approved again.
+        self._watch_cancel.set()
+        self._watch_cancel = threading.Event()
+        self._watch_due = 0.0
 
     def _tick_watch(self, *, manual: bool = False):
-        cfg = self._run(lambda: (
-            self.store.get("project_root", ""),
-            list(self.store.get("exclusions", [])),
-            self.store.get("paused", False),
-        ))
-        parent, exclusions, paused = cfg
-        if not parent or paused or self.importing:
+        # A manual check may follow a cancelled scan of a different parent.
+        if not self._watch_lock.acquire(blocking=manual):
+            return
+        try:
+            self._scan_projects(manual)
+        except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+            self.watch_problems = [f"Project scan failed ({type(exc).__name__})"]
+            self.watch_status = "Check Status for project tracking issues."
+        finally:
+            self._watch_lock.release()
+
+    def _scan_projects(self, manual):
+        def config():
+            return (self.store.get("project_root", ""), self.store.get("exclusions", []),
+                    self._watch_cancel, self.store.get("paused", False), self.importing)
+
+        snapshot = self._run(config)
+        parent, exclusions, cancelled, paused, importing = snapshot
+        if not parent or paused or importing or self._stop.is_set():
             return
         if not manual and (windows.on_battery() or windows.heavy_load()):
             return
+        self._watch_due = time.monotonic() + 300.0
         self.watch_status = "Looking for project changes…"
-        scan = monitor.discover(parent, exclusions, self._stop)
+        scan = monitor.discover(parent, exclusions, cancelled)
+        updates = monitor.apply_updates(self.library, scan)
 
         def apply():
-            for _ in monitor.apply_updates(self.library, scan):
-                pass
+            # Yield the database worker to interactive requests between batches.
+            if self._stop.is_set() or config() != snapshot:
+                return False
+            for _ in range(12):
+                try:
+                    next(updates)
+                except StopIteration:
+                    return False
+            return True
+
+        def publish():
+            if scan.created or scan.commits or scan.documents or scan.changed_heads:
+                self.library.rebuild()
+                self._changed_locked()
+            if config() != snapshot or self._stop.is_set():
+                self.watch_status = ""
+                return
             self.watch_problems = list(scan.problems)
             self.watch_status = (
                 f"{scan.created} new projects · {scan.documents} READMEs · "
                 f"{scan.commits} commits · {len(scan.problems)} issues"
             )
             self.store.set("project_check", now())
-            if scan.created or scan.commits or scan.documents or scan.changed_heads:
-                self.library.rebuild()
-                self._changed_locked()
 
-        self._run(apply)
-
-    def _tick_index(self):
-        if windows.on_battery() or windows.heavy_load():
-            return
-        state = self._run(lambda: (
-            self.store.ai_available(),
-            self.store.get("background_ai_paused", False),
-            self.store.ai_epoch(),
-            {k: b for k, _, _, b in intelligence.cards(self.library)},
-        ))
-        available, paused, epoch, catalog = state
-        if not available or paused:
-            return
         try:
-            done, total = intelligence.index_batch(self.db_path, self.vec_path, catalog, True, limit=16, epoch=epoch)
-            self.index_progress = round((done / total) * 100) if total else 0
-            self.ai_status = f"Nomic · {done}/{total} passages indexed" if total else "Nomic · Ready"
-        except Exception:
-            self.ai_status = "Nomic · Unavailable (waiting for Ollama)"
+            while self._run(apply):
+                pass
+        finally:
+            self._run(publish)
 
     # --- State & Theme ---
     def get_state(self):
@@ -281,9 +355,17 @@ class EngramService:
                 initial_tab = "search"
             return dict(
                 dark=bool(self.store.get("dark", False)),
+                tray_available=self.tray_available,
+                revision=self.revision,
+                privacy_revision=self.privacy_revision,
+                ai_epoch=json.dumps(self.store.ai_epoch()),
+                view_conflicts=self.view_conflicts,
                 review_count=len(self.library.proposals),
+                generation_status=self.jobs.generation.state if self.local_ai else "Local AI disabled",
                 ai_status=self.ai_status,
                 index_progress=self.index_progress,
+                index_revision=self.index_revision,
+                manual_review=self.manual_review,
                 footer_notice=self.notice,
                 model_warning=self.model_warning,
                 ai_available=self.store.ai_available(),
@@ -350,6 +432,23 @@ class EngramService:
         return self._run(_build)
 
     # --- Search ---
+    @contextmanager
+    def _ai_reader(self):
+        # Windows cannot replace a database file while an inference reader holds it open.
+        def enter():
+            self._ai_readers += 1
+            return self.store.ai_epoch()
+
+        def leave():
+            self._ai_readers -= 1
+
+        epoch = self._run(enter)
+        try:
+            yield epoch
+        finally:
+            if not self._stop.is_set():
+                self._run(leave)
+
     def search(self, query="", source="", since="", until="", project_id=None, semantic=False):
         for stamp in (since, until):
             if stamp:
@@ -358,8 +457,8 @@ class EngramService:
         if semantic and self.local_ai and len(query.strip()) >= 2 and not query.strip().startswith('"'):
             if self.vec_path.is_file():
                 try:
-                    epoch = self._run(lambda: self.store.ai_epoch())
-                    sem_hits = tuple(intelligence.lookup(self.vec_path, query.strip(), self.db_path, epoch))
+                    with self._ai_reader() as epoch:
+                        sem_hits = tuple(intelligence.lookup(self.vec_path, query.strip(), self.db_path, epoch))
                 except Exception:
                     sem_hits = ()
 
@@ -402,19 +501,28 @@ class EngramService:
 
         return self._run(_build)
 
-    def exclude_span(self, revision_id: str, start: int, end: int):
+    def _check_selection(self, revision_id, start, end, quote):
+        row = self.store.db.execute("SELECT body FROM revisions WHERE id=?", (revision_id,)).fetchone()
+        if (not row or type(start) is not int or type(end) is not int or not 0 <= start < end <= len(row[0])
+                or (quote is not None and row[0][start:end] != quote)):
+            raise ValueError("The selected passage does not match the saved source. Refresh and select it again.")
+
+    def exclude_span(self, revision_id: str, start: int, end: int, quote=None):
         def _do():
-            self.store.forget_span(revision_id, int(start), int(end))
-            self._privacy_changed_locked()
+            self._check_selection(revision_id, start, end, quote)
+            with self._privacy_edit():
+                self.store.forget_span(revision_id, start, end)
             self.notice = "Selection excluded from AI. Manual search still includes the original."
             return dict(ok=True, notice=self.notice)
 
         return self._run(_do)
 
-    def remember_span(self, revision_id: str, start: int, end: int):
+    def remember_span(self, revision_id: str, start: int, end: int, quote=None):
         def _do():
-            self.store.remember_span(revision_id, int(start), int(end))
-            self._privacy_changed_locked()
+            self._check_selection(revision_id, start, end, quote)
+            with self._privacy_edit():
+                self.store.remember_span(revision_id, start, end)
+                intelligence.prune_excluded(self.store)
             self.queue.request(revision_id)
             self.notice = "Passage allowed as new evidence. Older copies remain excluded."
             return dict(ok=True, notice=self.notice)
@@ -427,6 +535,7 @@ class EngramService:
                 raise ValueError("Choose an eligible saved user or assistant passage and check AI access in Status.")
             if not self.queue.request(revision_id):
                 raise ValueError("Could not queue this passage for review.")
+            self.jobs.next_queue_check = 0
             self.notice = "Local suggestion queued for review."
             return dict(ok=True, notice=self.notice)
 
@@ -437,11 +546,12 @@ class EngramService:
             raise ValueError("Wait for the current import to finish before purging.")
 
         def _do():
-            purge(self.library, source_id, self.home / "Views")
+            if self.importing:
+                raise ValueError("Wait for the current import to finish before purging.")
             self.ask_cancel.set()
-            self.store.index = None
-            self.library.rebuild()
-            self._changed_locked()
+            self.jobs.invalidate(reset=True)
+            with self._privacy_edit():
+                purge(self.library, source_id, self.home / "Views")
             self.notice = "Source purged from Engram. Original files were left in place."
             return dict(ok=True, notice=self.notice)
 
@@ -456,7 +566,21 @@ class EngramService:
         hist = [(str(q), str(a)) for q, a in (history or ()) if q is not None and a is not None]
         if not self.local_ai:
             return questions.result("Local AI is disabled in this session. Start Engram with Ollama running.")
-        return questions.respond(self.db_path, question, pid, since, until, hist, cancelled=cancel)
+        with self._ai_reader():
+            response = questions.respond(self.db_path, question, pid, since, until, hist, cancelled=cancel)
+
+            def finish():
+                if cancel.is_set():
+                    return questions.result("The library or model changed. Ask again to use the current evidence.")
+                if model := response.get("generation_model"):
+                    self._schedule_model_check(model)
+                    if response.get("generation_available") is False:
+                        self.jobs.generation.failed()
+                    elif not self.jobs.active:
+                        self.jobs.generation.ready()
+                return response
+
+            return self._run(finish)
 
     def cancel_ask(self):
         self.ask_cancel.set()
@@ -689,6 +813,11 @@ class EngramService:
             if not started:
                 return dict(started=False)
             result = trial.summarize(self.store)
+            audit = result["skipped_audit"]
+            audit["samples"] = [
+                dict(revision_id=rid, quote=segments[0][1])
+                for rid in audit["revision_ids"] if (segments := self.store.ai_segments(rid))
+            ]
             return dict(started=True, summary=result)
 
         return self._run(_build)
@@ -801,8 +930,8 @@ class EngramService:
 
     def forget_item(self, item_id: str):
         def _do():
-            self.library.forget(item_id=item_id)
-            self._privacy_changed_locked()
+            with self._privacy_edit():
+                self.library.forget(item_id=item_id)
             return dict(ok=True)
 
         return self._run(_do)
@@ -841,15 +970,15 @@ class EngramService:
 
     # --- Connections ---
     def get_connections(self):
-        return dict(
+        return self._run(lambda: dict(
             scanned=self.findings_scanned,
             scanning=self.findings_scanning,
             message=self.findings_message,
             findings=self._serialize_findings(),
-        )
+        ))
 
     def _serialize_findings(self):
-        names = self._run(lambda: {k: p["name"] for k, p in self.library.projects.items()})
+        names = {k: p["name"] for k, p in self.library.projects.items()}
         out = []
         for finding in self.findings.values():
             left, right = finding["left"], finding["right"]
@@ -867,6 +996,7 @@ class EngramService:
                     revision_id=fact.get("revision_id"),
                     project_id=fact.get("project_id"),
                     item_id=fact.get("item_id"),
+                    item_title=self.library.items.get(fact.get("item_id"), {}).get("title", ""),
                     ambiguous=bool(fact.get("ambiguous")),
                 )
 
@@ -882,27 +1012,42 @@ class EngramService:
         return out
 
     def scan_connections(self):
-        self.findings_scanning = True
-        self.findings_message = "Looking for connections…"
+        def begin():
+            if self.findings_scanning:
+                raise ValueError("A connections scan is already running.")
+            self.findings_scanning = True
+            self.findings_message = "Looking for connections…"
+            return self.revision, self.store.ai_epoch()
+
+        def finish():
+            self.findings_scanning = False
+            if snapshot != (self.revision, self.store.ai_epoch()):
+                self.findings_message = "Library changed. Find connections again."
+                return
+            self.findings = {f["id"]: f for f in results or []}
+            self.findings_scanned = results is not None
+            if results is None:
+                self.findings_message = "Could not read the library. Try again after indexing."
+            elif results:
+                self.findings_message = f"{len(results)} {'finding' if len(results) == 1 else 'findings'}"
+            else:
+                self.findings_message = "No connections found."
+
+        snapshot = self._run(begin)
+        results = None
         try:
             results = memory.analyze(self.db_path)
-            self.findings = {f["id"]: f for f in results}
-            self.findings_scanned = True
-            self.findings_message = f"{len(results)} {'finding' if len(results) == 1 else 'findings'}" if results else "No connections found."
         except (sqlite3.Error, ValueError, OSError):
-            self.findings = {}
-            self.findings_scanned = False
-            self.findings_message = "Could not read the library. Try again after indexing."
+            pass
         finally:
-            self.findings_scanning = False
+            self._run(finish)
         return self.get_connections()
 
     def dismiss_connection(self, finding_id: str):
-        finding = self.findings.get(finding_id)
-        if not finding:
-            raise ValueError("Finding not found.")
-
         def _do():
+            finding = self.findings.get(finding_id)
+            if not finding or self.findings_scanning:
+                raise ValueError("Refresh connections and try again.")
             memory.hide(self.library, finding)
             self.findings.pop(finding_id, None)
             return dict(ok=True)
@@ -910,11 +1055,10 @@ class EngramService:
         return self._run(_do)
 
     def combine_connection(self, finding_id: str):
-        finding = self.findings.get(finding_id)
-        if not finding or not memory.can_combine(finding):
-            raise ValueError("This finding cannot be combined.")
-
         def _do():
+            finding = self.findings.get(finding_id)
+            if not finding or self.findings_scanning or not memory.can_combine(finding):
+                raise ValueError("This finding cannot be combined.")
             item_id = memory.combine(self.library, finding)
             self._changed_locked()
             return dict(ok=True, item_id=item_id)
@@ -922,8 +1066,10 @@ class EngramService:
         return self._run(_do)
 
     # --- Status, Watch, Automation, Model, Import ---
-    def get_status(self):
+    def get_status(self, *, check_model=False):
         def _build():
+            if check_model:
+                self._schedule_model_check(model_settings.Settings.from_store(self.store).model)
             roots = list(self.store.get("roots", []))
             exclusions = list(self.store.get("exclusions", []))
             paused = bool(self.store.get("paused", False))
@@ -959,6 +1105,8 @@ class EngramService:
                 background_ai_paused=ai_paused,
                 ai_waiting=totals["pending"] + totals["running"],
                 ai_failed=totals["failed"],
+                generation_status=self.jobs.generation.state if self.local_ai else "Local AI disabled",
+                index_progress=self.index_progress,
                 ai_status=self.ai_status,
                 model_status=self.model_status or (f"{model_cfg.model} · {'Local AI disabled' if not self.local_ai else 'Checking Ollama…'}"),
                 model_warning=self.model_warning,
@@ -976,7 +1124,7 @@ class EngramService:
 
         return self._run(_build)
 
-    def add_folder(self, chosen: str | None = None):
+    def add_folder(self, chosen: str | None = None, *, preview=False):
         path_str = chosen if chosen is not None else _native_dialog("choose_dir", title="Approve a folder for capture", mustexist=True)
         if not path_str:
             return {"cancelled": True}
@@ -993,6 +1141,8 @@ class EngramService:
                 raise ValueError("Choose a folder separate from tracked projects.")
             if any(_overlaps(folder, Path(r).resolve()) for r in roots):
                 raise ValueError("Choose a folder that does not overlap another approved folder.")
+            if preview:
+                return dict(ok=True, path=str(folder))
             roots.append(str(folder))
             self.store.set("roots", roots)
             self._last_scan_due = 0.0
@@ -1020,32 +1170,47 @@ class EngramService:
         return self._run(_do)
 
     def save_exclusions(self, text: str):
+        patterns = list(dict.fromkeys(line.strip().replace("\\", "/") for line in text.splitlines() if line.strip()))
+        for pattern in patterns:
+            path = PureWindowsPath(pattern)
+            if path.anchor or ".." in path.parts or not path.parts:
+                raise ValueError(f"Use a relative glob without parent segments. Check {pattern!r}.")
+
         def _do():
-            lines = [line.strip() for line in text.splitlines() if line.strip()]
-            self.store.set("exclusions", lines)
+            self.store.set("exclusions", patterns)
+            self._reset_watch()
             self.scanners.clear()
+            self._last_scan_due = 0.0
             return dict(ok=True)
 
         return self._run(_do)
 
     def trigger_rescan(self):
         self._last_scan_due = 0.0
-        self._watch_due = 0.0
-        threading.Thread(target=self._tick_scan, daemon=True).start()
+        self._work_pool.submit(self._tick_scan)
+        self._work_pool.submit(self._tick_watch, manual=True)
         return {"ok": True}
 
     def toggle_pause(self):
         def _do():
             paused = not bool(self.store.get("paused", False))
             self.store.set("paused", paused)
+            self._reset_watch()
+            if not paused:
+                self._last_scan_due = 0.0
             return dict(paused=paused)
 
         return self._run(_do)
 
     def toggle_startup(self, enabled: bool):
         def _do():
+            previous = self.store.get("startup", False)
             windows.set_startup(bool(enabled))
-            self.store.set("startup", bool(enabled))
+            try:
+                self.store.set("startup", bool(enabled))
+            except sqlite3.Error:
+                windows.set_startup(previous)
+                raise
             return dict(startup=bool(enabled))
 
         return self._run(_do)
@@ -1053,10 +1218,12 @@ class EngramService:
     def toggle_ai(self):
         def _do():
             if not self.store.ai_available():
-                self.store.resume_ai()
-                self._privacy_changed_locked()
+                with self._privacy_edit():
+                    self.store.resume_ai()
+                    intelligence.prune_excluded(self.store)
             else:
                 self.store.set("background_ai_paused", not bool(self.store.get("background_ai_paused", False)))
+                self.jobs.invalidate()
             return dict(ok=True)
 
         return self._run(_do)
@@ -1077,14 +1244,13 @@ class EngramService:
 
     def retry_ai(self, revision_id=None, operation=None):
         def _do():
-            self.queue.retry(revision_id, operation)
+            self.jobs.retry(revision_id, operation)
             return dict(ok=True)
 
         return self._run(_do)
 
     def reindex(self):
-        self._last_index_due = 0.0
-        self.ai_status = "Nomic · Embeddings queued"
+        self._run(self.jobs.reindex)
         return {"ok": True}
 
     def preview_history(self, source="", project_id=None, since="", until=""):
@@ -1094,28 +1260,38 @@ class EngramService:
         if since and until and since > until:
             raise ValueError("The start date must be on or before the end date.")
 
-        def _build():
-            privacy = self.store.ai_epoch()
-            if not self.store.ai_available():
+        # Sampling an archive can take time. Use a separate reader so the
+        # user can keep working, including changing privacy permissions.
+        with self._ai_reader() as privacy, closing(Store.reader(self.db_path)) as reader:
+            if not reader.ai_available() or reader.ai_epoch() != privacy:
                 raise ValueError("AI is paused. Review privacy settings in Status first.")
             pid = project_id if project_id and project_id != "all" else None
-            selected, sample, counts = WorkQueue(self.store).historical(
-                self.library, source=source, project=pid, since=since, until=until,
+            selected, sample, counts = WorkQueue(reader).historical(
+                Library(reader), source=source, project=pid, since=since, until=until,
             )
             tokens = round(sum(estimate_tokens(b) for b in sample) / len(sample) * len(selected)) if sample else 0
-            self._history_preview = (privacy, selected)
-            return dict(counts=counts, tokens=tokens, sample_size=len(sample), selected_count=len(selected))
+
+        def _build():
+            if not self.store.ai_available() or self.store.ai_epoch() != privacy:
+                raise ValueError("AI permissions changed. Preview again before starting.")
+            preview_id = secrets.token_hex(12)
+            self._history_preview = (preview_id, privacy, selected)
+            return dict(preview_id=preview_id, counts=counts, tokens=tokens, sample_size=len(sample),
+                        selected_count=len(selected))
 
         return self._run(_build)
 
-    def start_history(self):
+    def start_history(self, preview_id):
         def _do():
             if not self._history_preview:
                 raise ValueError("Preview eligible records first.")
-            privacy, selected = self._history_preview
+            expected, privacy, selected = self._history_preview
+            if preview_id != expected:
+                raise ValueError("This preview has been replaced. Preview the selection again.")
             if not self.store.ai_available() or privacy != self.store.ai_epoch():
                 raise ValueError("AI permissions changed. Preview again before starting.")
             self.queue.start_rescan(selected)
+            self.jobs.next_queue_check = 0
             self._history_preview = None
             return dict(ok=True)
 
@@ -1126,7 +1302,8 @@ class EngramService:
             scan = self.queue.active_rescan()
             if not scan:
                 return dict(ok=False)
-            self.queue.pause_rescan(scan[0], scan[1] != "paused")
+            self.queue.control_rescan(scan[0], "active" if scan[1] == "paused" else "paused")
+            self.jobs.next_queue_check = 0
             return dict(ok=True)
 
         return self._run(_do)
@@ -1135,52 +1312,85 @@ class EngramService:
         def _do():
             scan = self.queue.active_rescan()
             if scan:
-                self.queue.cancel_rescan(scan[0])
+                self.queue.control_rescan(scan[0], "cancelled")
             return dict(ok=True)
 
         return self._run(_do)
 
     def backup(self, path_str: str | None = None):
         dest = path_str if path_str is not None else _native_dialog(
-            "save_file", title="Save Engram backup", defaultextension=".db", filetypes=[("SQLite backup", "*.db")]
+            "save_file", title="Save Engram backup", defaultextension=".sqlite3",
+            initialfile=f"engram-backup-{datetime.now():%Y%m%d-%H%M%S}.sqlite3",
+            filetypes=[("SQLite backup", "*.sqlite3 *.db"), ("All files", "*.*")]
         )
         if not dest:
             return {"cancelled": True}
 
         def _do():
-            self.store.backup(Path(dest))
+            target = Path(dest)
+            if target.exists() or target.is_symlink():
+                raise FileExistsError("Choose a new filename. Existing files are kept intact.")
+            with TemporaryDirectory(dir=target.parent) as directory:
+                staged = Path(directory) / "backup.sqlite3"
+                self.store.backup(staged)
+                # Publish only a complete backup and never replace a concurrent writer.
+                if os.name == "nt":
+                    staged.rename(target)
+                else:
+                    os.link(staged, target)
             self.store.set("last_backup", now())
             self.notice = f"Backup saved · {dest}"
             return dict(ok=True, path=dest)
 
         return self._run(_do)
 
-    def restore(self, path_str: str | None = None):
+    def restore(self, path_str: str | None = None, *, preview=False):
         if self.busy_scan or self.importing:
             raise ValueError("Library busy. Wait for scans or imports to finish before restoring.")
         src = path_str if path_str is not None else _native_dialog(
-            "open_file", title="Restore Engram backup", filetypes=[("SQLite backup", "*.db *.sqlite"), ("All files", "*.*")]
+            "open_file", title="Restore Engram backup", filetypes=[("SQLite backup", "*.sqlite3 *.db *.sqlite"), ("All files", "*.*")]
         )
         if not src:
             return {"cancelled": True}
+        if preview:
+            return dict(preview=True, path=str(Path(src).resolve(strict=True)))
 
         def _do():
+            if (self.busy_scan or self.importing or self._watch_lock.locked() or self.findings_scanning
+                    or self._ai_readers or self.jobs.active):
+                raise ValueError("Library busy. Pause capture and background AI, then wait for current work to finish.")
+            startup = self.store.get("startup", False)
             recovery.restore_checked(self.store, Path(src))
+            self.ask_cancel.set()
+            self._history_preview = None
+            self.privacy_revision += 1
+            self.jobs.invalidate(reset=True)
             self.library.rebuild()
             self.queue.recover()
             self.scanners.clear()
+            self.problems = []
+            self.watch_problems = []
+            self.watch_status = ""
+            self.pending_files = 0
+            self.model_status = self.model_warning = ""
+            self._schedule_model_check(model_settings.Settings.from_store(self.store).model)
             self._changed_locked()
             self.notice = "Backup restored. Capture is paused until you approve folders again."
+            if startup:
+                try:
+                    windows.set_startup(False)
+                except OSError as exc:
+                    self.notice = f"Backup restored. Could not remove the Windows sign-in entry. {exc}"
             return dict(ok=True, notice=self.notice)
 
         return self._run(_do)
 
-    def rebuild_views(self):
+    def rebuild_views(self, *, confirm=False):
         def _do():
             self.library.rebuild()
             self.store.rebuild()
-            self._changed_locked()
-            return dict(ok=True, notice=self.notice)
+            self._views_sync(confirm=confirm)
+            return dict(ok=not self.view_conflicts, notice=self.notice, conflicts=self.view_conflicts)
 
         return self._run(_do)
 
@@ -1197,22 +1407,27 @@ class EngramService:
 
         return self._run(_do)
 
-    def index_projects_once(self, path_str: str | None = None):
+    def index_projects_once(self, path_str: str | None = None, *, preview=False):
         chosen = path_str if path_str is not None else _native_dialog(
             "choose_dir", title="Choose a parent folder of projects", mustexist=True
         )
         if not chosen:
             return {"cancelled": True}
+        parent = Path(chosen).resolve(strict=True)
+        if not parent.is_dir():
+            raise ValueError("Choose a parent folder of projects.")
+        if preview:
+            return dict(ok=True, path=str(parent))
 
         def _do():
-            res = import_projects(self.library, Path(chosen))
+            res = import_projects(self.library, parent)
             self._changed_locked()
             self.notice = f"{res['created']} new projects · {res['documents']} new README snapshots · {res['skipped']} skipped"
             return dict(ok=True, result=res, notice=self.notice)
 
         return self._run(_do)
 
-    def choose_watch_folder(self, path_str: str | None = None):
+    def choose_watch_folder(self, path_str: str | None = None, *, preview=False):
         chosen = path_str if path_str is not None else _native_dialog(
             "choose_dir", title="Choose the parent of your projects", mustexist=True
         )
@@ -1221,19 +1436,23 @@ class EngramService:
 
         def _do():
             validated = monitor.validate(Path(chosen), self.home, self.store.get("roots", []))
+            if preview:
+                return validated
             self.store.set("project_root", validated)
+            self._reset_watch()
             self.store.set("project_check", "")
             self.watch_problems = []
-            self._watch_due = 0.0
             return validated
 
         folder = self._run(_do)
-        threading.Thread(target=lambda: self._tick_watch(manual=True), daemon=True).start()
+        if not preview:
+            self._work_pool.submit(self._tick_watch, manual=True)
         return dict(ok=True, path=folder)
 
     def stop_watch(self):
         def _do():
             self.store.set("project_root", "")
+            self._reset_watch()
             self.store.set("project_check", "")
             self.watch_status = ""
             self.watch_problems = []
@@ -1242,7 +1461,7 @@ class EngramService:
         return self._run(_do)
 
     def check_watch_now(self):
-        threading.Thread(target=lambda: self._tick_watch(manual=True), daemon=True).start()
+        self._work_pool.submit(self._tick_watch, manual=True)
         return {"ok": True}
 
     def get_automation(self):
@@ -1259,35 +1478,49 @@ class EngramService:
             for action in policy.ACTIONS:
                 if action in choices:
                     policy.enable(self.library, action, bool(choices[action]))
+            self.jobs.invalidate()
             return dict(ok=True)
 
         return self._run(_do)
 
+    def _schedule_model_check(self, model):
+        if self.local_ai and not self._stop.is_set() and (not self._model_check or self._model_check.done()):
+            self._model_check = self._work_pool.submit(self.preview_model, model)
+
+    def preview_model(self, model):
+        if not model_settings.local_name(model):
+            raise ValueError("Choose a local Ollama model.")
+        placement = f"{model} · Local AI disabled"
+        uses_cpu = False
+        if self.local_ai:
+            try:
+                placement, uses_cpu = local_model.model_status(model)
+            except local_model.ModelError:
+                placement = f"{model} · Ollama status unavailable"
+
+            def update():
+                if model == model_settings.Settings.from_store(self.store).model:
+                    self.model_status = placement
+                    self.model_warning = f"{model} · CPU fallback" if uses_cpu else ""
+
+            self._run(update)
+        return dict(model=model, placement=placement, uses_cpu=uses_cpu)
+
     def get_model(self):
         cfg = self._run(lambda: model_settings.Settings.from_store(self.store))
         models = None
-        placement = f"{cfg.model} · Local AI disabled" if not self.local_ai else f"{cfg.model} · Checking Ollama…"
-        uses_cpu = False
         if self.local_ai:
             try:
                 models = local_model.installed_models()
             except local_model.ModelError:
                 models = None
-            try:
-                placement, uses_cpu = local_model.model_status(cfg.model)
-            except local_model.ModelError:
-                placement = f"{cfg.model} · Ollama status unavailable"
-            self.model_status = placement
-            self.model_warning = f"{cfg.model} · CPU fallback" if uses_cpu else ""
         return dict(
-            model=cfg.model,
+            **self.preview_model(cfg.model),
             num_ctx=cfg.num_ctx,
             num_batch=cfg.num_batch,
             temperature=cfg.temperature,
             think=bool(cfg.think),
             models=models,
-            placement=placement,
-            uses_cpu=uses_cpu,
             local_ai=self.local_ai,
         )
 
@@ -1299,7 +1532,14 @@ class EngramService:
             temperature=float(payload["temperature"]),
             think=bool(payload.get("think", False)),
         )
-        self._run(lambda: settings.save(self.store))
+        def save():
+            settings.save(self.store)
+            self.ask_cancel.set()
+            self.jobs.invalidate()
+            self.jobs.retry()
+            self.model_status = self.model_warning = ""
+
+        self._run(save)
         return self.get_model()
 
     def import_chat(self, path_str: str | None = None):
@@ -1312,36 +1552,70 @@ class EngramService:
         )
         if not chosen:
             return {"cancelled": True}
-        self.importing = True
+        if not self._import_lock.acquire(blocking=False):
+            raise ValueError("An import is already running.")
+        try:
+            if self._stop.is_set():
+                return {"cancelled": True}
+            return self._import_file(Path(chosen))
+        finally:
+            self._import_lock.release()
+
+    def _import_file(self, chosen):
+        def begin():
+            self.jobs.invalidate()
+            self.importing = True
+
+        self._run(begin)
         try:
             with closing(Store(self.db_path)) as store:
                 result = import_conversations(store, Path(chosen))
-
+            return dict(ok=True, result=result)
+        finally:
             def _refresh():
+                self.importing = False
                 self.store.index = None
                 self.library.rebuild()
                 self._changed_locked()
 
             self._run(_refresh)
             self._last_scan_due = 0.0
-            self._last_index_due = 0.0
-            return dict(ok=True, result=result)
-        finally:
-            self.importing = False
+
+    def desktop_poll(self):
+        requested = self.search_requested.is_set()
+        if requested:
+            self.search_requested.clear()
+        return dict(search_requested=requested)
+
+    def request_hide(self):
+        if not self.tray_available:
+            raise ValueError("The Windows notification area is unavailable.")
+        self.hide_event.set()
+        return dict(ok=True)
 
     def request_shutdown(self):
         self._shutdown_event.set()
         return {"ok": True}
 
     def close(self):
+        if self._stop.is_set():
+            return
         self._stop.set()
+        self._watch_cancel.set()
         self.ask_cancel.set()
-        self._work_pool.shutdown(wait=False, cancel_futures=True)
+        self._run(self.jobs.invalidate)
+        if self._bg_thread:
+            self._bg_thread.join()
+        if self._ai_thread:
+            # An Ollama call may be blocked on its network timeout. Its claim
+            # has been released and its result cannot be applied after stop.
+            self._ai_thread.join(timeout=1)
+        self._work_pool.shutdown(wait=True, cancel_futures=True)
         try:
-            self._run(lambda: self.store.close())
-        except Exception:
-            pass
-        self._db_pool.shutdown(wait=False, cancel_futures=True)
+            with self._import_lock:
+                self._run(self.store.close)
+        finally:
+            self._db_pool.shutdown(wait=True, cancel_futures=True)
 
 
 class EngramWebServer:
@@ -1372,6 +1646,13 @@ class EngramWebServer:
 
             def log_message(self, _fmt, *_args):
                 return
+
+            def handle(self):
+                # Closing the app window can interrupt a pending poll or search.
+                try:
+                    super().handle()
+                except ConnectionError:
+                    self.close_connection = True
 
             def _send(self, code: int, body: bytes, content_type: str):
                 self.send_response(code)
@@ -1476,7 +1757,7 @@ class EngramWebServer:
                     elif path == "/api/connections":
                         self._json(service.get_connections())
                     elif path == "/api/status":
-                        self._json(service.get_status())
+                        self._json(service.get_status(check_model=arg("check_model") == "1"))
                     elif path == "/api/status/ai/failures":
                         self._json(service.get_ai_failures())
                     elif path == "/api/automation":
@@ -1502,9 +1783,9 @@ class EngramWebServer:
                     if path == "/api/theme":
                         self._json(service.set_theme(data.get("dark")))
                     elif path == "/api/search/exclude":
-                        self._json(service.exclude_span(data["revision_id"], data["start"], data["end"]))
+                        self._json(service.exclude_span(data["revision_id"], data["start"], data["end"], data.get("quote")))
                     elif path == "/api/search/remember":
-                        self._json(service.remember_span(data["revision_id"], data["start"], data["end"]))
+                        self._json(service.remember_span(data["revision_id"], data["start"], data["end"], data.get("quote")))
                     elif path == "/api/search/suggest":
                         self._json(service.suggest_revision(data["revision_id"]))
                     elif path == "/api/search/purge":
@@ -1520,7 +1801,7 @@ class EngramWebServer:
                     elif path == "/api/ask/cancel":
                         self._json(service.cancel_ask())
                     elif path == "/api/conversations/remember":
-                        self._json(service.remember_span(data["revision_id"], data["start"], data["end"]))
+                        self._json(service.remember_span(data["revision_id"], data["start"], data["end"], data.get("quote")))
                     elif path == "/api/review/accept":
                         self._json(service.review_accept(
                             data["proposal_id"],
@@ -1571,7 +1852,7 @@ class EngramWebServer:
                     elif path == "/api/connections/combine":
                         self._json(service.combine_connection(data["finding_id"]))
                     elif path == "/api/status/folders/add":
-                        self._json(service.add_folder(data.get("path")))
+                        self._json(service.add_folder(data.get("path"), preview=data.get("preview") is True))
                     elif path == "/api/status/folders/remove":
                         self._json(service.remove_folder(data["path"]))
                     elif path == "/api/status/folders/inbox":
@@ -1598,7 +1879,7 @@ class EngramWebServer:
                             until=data.get("until", ""),
                         ))
                     elif path == "/api/status/history/start":
-                        self._json(service.start_history())
+                        self._json(service.start_history(data.get("preview_id")))
                     elif path == "/api/status/history/toggle":
                         self._json(service.toggle_history())
                     elif path == "/api/status/history/cancel":
@@ -1606,15 +1887,15 @@ class EngramWebServer:
                     elif path == "/api/status/backup":
                         self._json(service.backup(data.get("path")))
                     elif path == "/api/status/restore":
-                        self._json(service.restore(data.get("path")))
+                        self._json(service.restore(data.get("path"), preview=data.get("preview") is True))
                     elif path == "/api/status/rebuild":
-                        self._json(service.rebuild_views())
+                        self._json(service.rebuild_views(confirm=data.get("confirm") is True))
                     elif path == "/api/status/export":
                         self._json(service.export(data.get("path")))
                     elif path == "/api/status/index_projects":
-                        self._json(service.index_projects_once(data.get("path")))
+                        self._json(service.index_projects_once(data.get("path"), preview=data.get("preview") is True))
                     elif path == "/api/watch/choose":
-                        self._json(service.choose_watch_folder(data.get("path")))
+                        self._json(service.choose_watch_folder(data.get("path"), preview=data.get("preview") is True))
                     elif path == "/api/watch/stop":
                         self._json(service.stop_watch())
                     elif path == "/api/watch/check":
@@ -1622,11 +1903,15 @@ class EngramWebServer:
                     elif path == "/api/automation":
                         self._json(service.save_automation(data.get("choices", {})))
                     elif path == "/api/model/refresh":
-                        self._json(service.get_model())
+                        self._json(service.preview_model(data["model"]) if data.get("model") else service.get_model())
                     elif path == "/api/model/save":
                         self._json(service.save_model(data))
                     elif path == "/api/import":
                         self._json(service.import_chat(data.get("path")))
+                    elif path == "/api/desktop/poll":
+                        self._json(service.desktop_poll())
+                    elif path == "/api/hide":
+                        self._json(service.request_hide())
                     elif path == "/api/shutdown":
                         self._json(service.request_shutdown())
                     else:
