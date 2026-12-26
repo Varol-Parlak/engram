@@ -2226,8 +2226,9 @@
         title: !any ? "No messages imported" : res.failures || res.skipped ? "Partial import" : "Import report",
         bodyHtml: `<p>${res.format ? esc(res.format) + " · " : ""}${res.added} messages added · ${res.duplicates} already saved</p>
           <p>${res.conversations} identified threads · ${res.skipped} skipped · ${res.failures} failed</p>
-          <p class="muted">${esc(res.earliest || "Unknown date")} to ${esc(res.latest || "Unknown date")} · ${res.uncertain} uncertain dates</p>
-          ${res.failures ? '<p>Check the export format and size limits in the README. You can retry the same export without duplicating saved messages.</p>' : ""}
+          ${res.format === "gemini" && res.skipped ? "<p>Gemini activity also includes events such as feedback and Canvas updates. Engram skips entries without a recognized prompt or reply.</p>" : ""}
+          ${any ? `<p class="muted">${esc(res.earliest || "Unknown date")} to ${esc(res.latest || "Unknown date")} · ${res.uncertain} uncertain dates</p>` : ""}
+          ${res.error ? `<p>${esc(res.error)}</p>` : res.failures ? '<p>Check the export format and size limits in the README. You can retry the same export without duplicating saved messages.</p>' : ""}
           ${any ? '<p>Open Conversations to browse saved text. Large histories may take time to load.</p>' : ""}`,
         footHtml: `${any ? '<button type="button" class="btn" id="import-browse">View conversations</button>' : ""}
           <button type="button" class="btn btn-primary" id="import-done">Done</button>`,

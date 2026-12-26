@@ -631,6 +631,8 @@ class EngramService:
             selected = next((r for r in turns if r["id"] == revision_id), turns[0])
             origin = _ORIGIN.fullmatch(selected["origin"])
             title = _title(origin) if origin else selected["origin"]
+            if origin and origin["activity"]:
+                title = " ".join(turns[0]["body"].split())[:96]
             provider = _PROVIDERS[origin["provider"]] if origin else "Source"
             return dict(
                 title=title if len(title) <= 160 else title[:159] + "…",
@@ -639,13 +641,13 @@ class EngramService:
                 turns=[
                     dict(
                         id=r["id"],
-                        turn=_ORIGIN.fullmatch(r["origin"])["turn"] if _ORIGIN.fullmatch(r["origin"]) else "",
+                        turn=_ORIGIN.fullmatch(r["origin"])["turn"] or str(number),
                         speaker=r["speaker"],
                         role=r["speaker"].capitalize(),
                         written=r["written"][:10] + (" (estimated)" if r["uncertain"] else ""),
                         body=r["body"],
                     )
-                    for r in turns
+                    for number, r in enumerate(turns, 1)
                 ],
             )
 

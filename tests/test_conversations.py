@@ -6,11 +6,12 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from engram.conversation_catalog import _catalog
 from engram.conversations import import_conversations
 from engram.gemini import import_gemini
 from engram.json_stream import ExportReader
 from engram.store import Store
-from engram.threads import branch_context
+from engram.threads import branch_context, get_thread
 
 
 class ConversationTests(unittest.TestCase):
@@ -125,6 +126,56 @@ class ConversationTests(unittest.TestCase):
                          ("gemini", 0, 2, 1, 2, 3))
         result = import_conversations(self.store, self.source(list(reversed(records)), "copy.json"))
         self.assertEqual((result["added"], result["duplicates"]), (0, 3))
+
+    def test_turkish_takeout_keeps_prompt_and_reply_together_in_chronological_order(self):
+        chat = "https://gemini.google.com/app/0123456789abcdef"
+        records = [
+            {"title": "İkinci soru sorgusuna yanıt istendi", "time": "2026-01-02T01:00:00Z",
+             "details": [{"url": chat + "?source=test"}],
+             "safeHtmlItem": [{"html": "<p>İkinci <b>yanıt</b></p><script>hidden</script>"}]},
+            {"title": "Önceki geri bildirim temizlendi.", "safeHtmlItem": [{"html": "Not a reply"}]},
+            {"title": "İlk\nsoru sorgusuna yanıt istendi", "time": "2026-01-01T01:00:00Z",
+             "details": [{"url": chat}],
+             "safeHtmlItem": [{"html": "<p>A &amp; B<br>C</p><pre>x &lt; y\n  z</pre>"},
+                              {"html": "<a href='https://example.org'>Link</a>"}]},
+        ]
+        path = self.base / "takeout.zip"
+        with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+            archive.writestr("Takeout/Etkinliğim/Gemini Uygulamaları/Etkinliğim.json",
+                             json.dumps(records, ensure_ascii=False))
+            archive.writestr("Takeout/Etkinliğim/Search/Etkinliğim.json", '[{"title":"Prompted unrelated"}]')
+            archive.writestr("Takeout/Etkinliğim/Gemini Uygulamaları/attachment.zip", "ignored")
+        result = import_conversations(self.store, path)
+        self.assertEqual((result["format"], result["added"], result["conversations"],
+                          result["skipped"], result["failures"]), ("gemini", 4, 1, 1, 0))
+        group, = _catalog(self.store).values()
+        self.assertFalse(group.activity)
+        self.assertEqual((group.title, group.provider), ("İlk soru", "Gemini"))
+        self.assertEqual([(n, row["speaker"], row["body"]) for n, row in group.turns], [
+            (1, "user", "İlk\nsoru"), (2, "assistant", "A & B\nC\nx < y\n  z\n\nLink"),
+            (3, "user", "İkinci soru"), (4, "assistant", "İkinci yanıt")])
+        self.assertEqual([r["id"] for r in get_thread(self.store, group.turns[-1][1]["id"])],
+                         [r["id"] for _, r in group.turns])
+        again = import_conversations(self.store, self.source(records[::-1], "Etkinliğim.json"))
+        self.assertEqual((again["added"], again["duplicates"]), (0, 4))
+
+    def test_takeout_attachment_only_prompt_and_ambiguous_chat_links(self):
+        data = [{"title": " sorgusuna yanıt istendi", "time": "2026-01-01T00:00:00Z",
+                 "details": [{"url": "https://gemini.google.com/app/" + digit * 16} for digit in "12"],
+                 "safeHtmlItem": [{"html": "<p>A reply to an attachment</p>"}]},
+                {"title": "Prompted Explain", "safeHtmlItem": [{"html": "<img src='unused'>"}]}]
+        result = import_conversations(self.store, self.source(data))
+        self.assertEqual((result["added"], result["failures"], result["conversations"]), (2, 0, 0))
+        self.assertEqual([(row["speaker"], row["body"]) for row in self.revisions()],
+                         [("assistant", "A reply to an attachment"), ("user", "Explain")])
+
+    def test_archive_without_chat_json_gives_actionable_error(self):
+        path = self.base / "takeout.zip"
+        with ZipFile(path, "w") as archive:
+            archive.writestr("Takeout/My Activity/Gemini Apps/My Activity.html", "unsupported")
+        result = import_conversations(self.store, path)
+        self.assertEqual((result["added"], result["failures"]), (0, 1))
+        self.assertIn("No supported chat JSON", result["error"])
 
     def test_flat_explicit_messages_deduplicate_after_reordering(self):
         records = [{"role": "user", "id": "a", "content": "Prompt"},

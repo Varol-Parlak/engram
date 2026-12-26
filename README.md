@@ -8,7 +8,9 @@ Engram uses one desktop interface for normal and tray launches. It opens a dedic
 
 Use **Import chats** in the sidebar or press Ctrl+I. Select a local JSON file or supported ZIP. Engram reports how many messages it added, recognized as duplicates, skipped or failed to read. It records dates, thread identity when supplied, and speaker roles. **Conversations** searches transcripts and filters by provider. Select a turn to open the saved source. Branches appear in parent-first order. Gemini activity entries without thread information appear individually.
 
-Supported inputs include ChatGPT mapping exports, Claude chat messages, English and Turkish Gemini activity prompts and messages with explicit roles. Import reads text only. It excludes hidden, system, tool and summary records in recognized formats. Activity exports may include only prompts. Missing IDs make it harder to distinguish edited, repeated and reordered messages. Review the coverage report before assuming an export is complete.
+Supported inputs include ChatGPT mapping exports, Claude chat messages, English and Turkish Gemini activity and messages with explicit roles. Import reads text only. It excludes hidden, system, tool and summary records in recognized formats. Missing IDs make it harder to distinguish edited, repeated and reordered messages. Review the coverage report before assuming an export is complete.
+
+For **Gemini**, select the Google Takeout ZIP containing `My Activity/Gemini Apps/My Activity.json` or `Etkinliğim/Gemini Uygulamaları/Etkinliğim.json`. Engram saves prompts and available reply text from the JSON. It groups messages by unambiguous Gemini chat links and orders them by activity time. Entries with missing or conflicting links appear individually. Events such as feedback and Canvas updates count as skipped. Some exports contain prompts only.
 
 **Large exports** — Select the original ZIP directly, including a 500 MB export. Engram opens recognized JSON files such as `conversations.json`, numbered parts like `conversations-000.json`, and activity exports inside the ZIP. It leaves attachments alone and never extracts the archive. Standalone JSON works too.
 

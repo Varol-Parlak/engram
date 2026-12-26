@@ -1,5 +1,6 @@
 """Import user-selected Gemini activity or explicitly labeled messages from JSON."""
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
@@ -9,8 +10,82 @@ from .store import digest
 
 
 _PROMPT = re.compile(r"^(?:Prompted|İstem gönderildi|İstemde bulunuldu)(?::[ \t]?|[ \t])")
+_PROMPT_SUFFIX = " sorgusuna yanıt istendi"
+_CHAT = re.compile(r"https://gemini\.google\.com/app/([a-f0-9]{16})(?:\?[^#]*)?")
 _ROLES = {"user": "user", "assistant": "assistant", "model": "assistant"}
 _SUMMARIES = ("digest", "summary")
+
+
+def activity_prompt(record):
+    """None means a non-prompt event. An attachment-only prompt can be empty."""
+    title = record.get("title")
+    if not isinstance(title, str):
+        return None
+    if title.endswith(_PROMPT_SUFFIX):
+        return title[:-len(_PROMPT_SUFFIX)]
+    prefix = _PROMPT.match(title)
+    return title[prefix.end():] if prefix else None
+
+
+def activity_thread(record):
+    details = record.get("details")
+    if isinstance(details, list) and len(details) == 1 and isinstance(details[0], dict):
+        url = details[0].get("url")
+        match = _CHAT.fullmatch(url) if isinstance(url, str) else None
+        if match:
+            return match[1]
+    return ""
+
+
+class _ReplyText(HTMLParser):
+    """Read visible text only, retaining paragraph boundaries and code whitespace."""
+
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+        self.hidden = None
+
+    def handle_starttag(self, tag, attrs):
+        if self.hidden:
+            return
+        if tag in ("script", "style", "template"):
+            self.hidden = tag
+        elif tag in ("br", "hr"):
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if self.hidden:
+            if tag == self.hidden:
+                self.hidden = None
+        elif tag in ("p", "div", "li", "pre", "blockquote", "tr", "h1", "h2", "h3", "h4", "h5", "h6"):
+            self.parts.append("\n")
+        elif tag in ("td", "th"):
+            self.parts.append("\t")
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(data)
+
+
+def activity_reply(record):
+    items = record.get("safeHtmlItem")
+    if not isinstance(items, list):
+        return ""
+    parts = []
+    for item in items:
+        if isinstance(item, dict) and isinstance(item.get("html"), str):
+            parser = _ReplyText()
+            try:
+                parser.feed(item["html"])
+                parser.close()
+            except (AssertionError, ValueError):
+                # HTMLParser rejects some malformed declarations. Keep the prompt
+                # and any other readable fragments in this activity.
+                continue
+            text = "".join(parser.parts).strip()
+            if text:
+                parts.append(text)
+    return "\n\n".join(parts)
 
 
 def _records(data):
@@ -36,11 +111,7 @@ def _message(record):
         speaker = _ROLES.get(role) if isinstance(role, str) else None
         body = record.get("content")
     else:
-        title = record.get("title")
-        prefix = _PROMPT.match(title) if isinstance(title, str) else None
-        if not prefix:
-            return None
-        speaker, body = "user", title[prefix.end():]
+        speaker, body = "user", activity_prompt(record)
     if speaker and isinstance(body, str) and body.strip():
         stamp = record.get("time", record.get("timestamp", record.get("created_at")))
         return speaker, body, stamp

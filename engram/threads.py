@@ -4,11 +4,19 @@ import re
 from urllib.parse import unquote
 
 
-_PROVIDERS = {"chatgpt": "ChatGPT", "claude": "Claude", "messages": "Imported messages"}
+_PROVIDERS = {"chatgpt": "ChatGPT", "claude": "Claude", "messages": "Imported messages", "gemini": "Gemini"}
 _ORIGIN = re.compile(
-    r"(?P<provider>chatgpt|claude|messages)://conversation/(?P<thread>[^/?#]+)"
-    r"(?:/(?P<title>[^/?#]+))?#turn-(?P<turn>[1-9][0-9]{0,18})"
+    r"(?P<provider>chatgpt|claude|messages|(?P<activity>gemini))://conversation/(?P<thread>[^/?#]+)"
+    r"(?:/(?P<title>[^/?#]+))?#(?(activity)activity|turn-(?P<turn>[1-9][0-9]{0,18}))"
 )
+
+
+def ordered_turns(turns, provider):
+    if provider == "gemini":
+        # Activity exports can arrive newest first or in overlapping date ranges.
+        rows = sorted((row for _, row in turns), key=lambda r: (r["written"], r["speaker"] != "user"))
+        return list(enumerate(rows, 1))
+    return sorted(turns, key=lambda entry: entry[0])
 
 
 def _title(origin):
@@ -20,6 +28,8 @@ def thread_label(origin: str) -> str:
     parsed = _ORIGIN.fullmatch(origin)
     if parsed is None:
         return origin
+    if parsed["activity"]:
+        return f"Gemini / Chat {parsed['thread']}"
     return f"{_PROVIDERS[parsed['provider']]} / {_title(parsed)} / Turn {parsed['turn']}"
 
 
@@ -44,9 +54,8 @@ def get_thread(store, revision_id: str) -> list[dict]:
     for row in rows:
         origin = _ORIGIN.fullmatch(row["origin"])
         if origin is not None:
-            turns.append((int(origin["turn"]), dict(row)))
-    turns.sort(key=lambda entry: entry[0])
-    return [row for _, row in turns]
+            turns.append((int(origin["turn"] or 0), dict(row)))
+    return [row for _, row in ordered_turns(turns, parsed["provider"])]
 
 
 def branch_context(store, revision_id: str, limit=6) -> list[dict]:

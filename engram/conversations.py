@@ -12,7 +12,7 @@ from urllib.parse import quote
 from zipfile import BadZipFile, ZipFile
 from zlib import error as ZlibError
 
-from .gemini import _message as _activity_message, _written
+from .gemini import _message as _activity_message, _written, activity_prompt, activity_reply, activity_thread
 from .json_stream import ExportReader
 from .store import digest
 
@@ -22,7 +22,7 @@ _MAX_EXPANDED = 4 * 1024**3
 _MAX_ZIP = 2 * 1024**3
 _MAX_DIRECTORY = 16 * 1024**2
 _MAX_MEMBERS = 50_000
-_MEMBER = re.compile(r"(?:conversations?(?:[-_]\d+)?|(?:gemini[ -])?activity|my activity)\.json$", re.I)
+_MEMBER = re.compile(r"(?:conversations?(?:[-_]\d+)?|(?:gemini[ -])?activity|my activity|etkinliğim)\.json$", re.I)
 _READ_ERRORS = (OSError, ValueError, RecursionError, BadZipFile, RuntimeError,
                 NotImplementedError, EOFError, ZlibError)
 _ROLES = {"user": "user", "human": "user", "assistant": "assistant", "model": "assistant"}
@@ -99,7 +99,7 @@ def _kind(record):
             return "role messages"
         if "role" in item:
             return "flat"
-        if _activity_message(item):
+        if activity_prompt(item) is not None:
             return "gemini"
     return "skip"
 
@@ -114,6 +114,20 @@ def _inspect(stream):
     if not _excluded(reader.root):
         selected = next((key for key in ("conversations", "activities") if key in reader.wrappers), None)
     return selected, kinds[selected]
+
+
+def _activities(entries, include_skipped):
+    for kind, item in entries:
+        if kind == "gemini":
+            reply = activity_reply(item)
+            if not reply or activity_prompt(item).strip():
+                yield "", item
+            if reply:
+                metadata = {key: item[key] for key in ("details", "time", "timestamp", "created_at", "create_time")
+                            if key in item}
+                yield "", dict(metadata, role="assistant", content=reply)
+        elif kind == "skip" and include_skipped:
+            yield "", None
 
 
 def _groups(stream, selected, present):
@@ -136,8 +150,7 @@ def _groups(stream, selected, present):
     if "flat" in present:
         yield "role messages", {}, (("", item) for kind, item in entries() if kind in ("flat", "skip"))
     if "gemini" in present or ("skip" in present and "flat" not in present):
-        yield "gemini", None, (("", item) for kind, item in entries()
-                               if kind == "gemini" or (kind == "skip" and "flat" not in present))
+        yield "gemini", None, _activities(entries(), "flat" not in present)
 
 
 def _text(value):
@@ -210,7 +223,7 @@ def _was_legacy(store, record, path, speaker, body):
     return previous_path == path
 
 
-def _capture(store, provider, conversation, records, result):
+def _capture(store, provider, conversation, records, result, activity_threads):
     title = thread_id = ""
     if conversation is not None:
         thread_id = _field_id(conversation, "conversation_id", "uuid", "id", "thread_id")
@@ -246,6 +259,11 @@ def _capture(store, provider, conversation, records, result):
                 identity = _key(provider, thread_key, turn_id or position)
             if conversation is None:
                 path = origin = f"gemini://activity/{identity}"
+                chat = activity_thread(record)
+                if chat:
+                    # Takeout identifies the chat, but supplies no turn numbers or parent links.
+                    activity_threads.add(chat)
+                    origin = f"gemini://conversation/{chat}#activity"
             else:
                 scheme = "messages" if provider == "role messages" else provider
                 path = f"{scheme}://message/{identity}"
@@ -313,10 +331,23 @@ def _documents(path, result):
                 members = archive.infolist()
                 if len(members) > _MAX_MEMBERS:
                     raise ValueError("Archive has too many members")
-                candidates = [member for member in members if not member.is_dir()
-                              and _MEMBER.fullmatch(re.split(r"[/\\]", member.filename)[-1])]
-                if not candidates or sum(member.file_size for member in candidates) > _MAX_EXPANDED:
-                    raise ValueError("Archive contains no supported export or exceeds the import limit")
+                candidates = []
+                for member in members:
+                    parts = re.split(r"[/\\]", member.filename)
+                    if not _MEMBER.fullmatch(parts[-1]):
+                        continue
+                    # Multi-product Takeout archives repeat the same filename for each service.
+                    if (len(parts) >= 3 and parts[-3].casefold() in ("my activity", "etkinliğim")
+                            and not parts[-2].casefold().startswith("gemini")):
+                        continue
+                    candidates.append(member)
+                if not candidates:
+                    result["failures"] += 1
+                    result["error"] = ("No supported chat JSON found in the ZIP. For Gemini, export "
+                                       "My Activity → Gemini Apps in JSON format with Google Takeout.")
+                    return
+                if sum(member.file_size for member in candidates) > _MAX_EXPANDED:
+                    raise ValueError("Archive exceeds the expanded JSON limit")
                 for member in candidates:
                     try:
                         if member.file_size > _MAX_JSON:
@@ -334,6 +365,7 @@ def import_conversations(store, path: Path) -> dict:
     result = dict(added=0, duplicates=0, skipped=0, failures=0, earliest=None,
                   latest=None, uncertain=0, format="unknown", conversations=0)
     formats = set()
+    activity_threads = set()
     for stream in _documents(path, result):
         try:
             selected, present = _inspect(stream)
@@ -343,12 +375,13 @@ def import_conversations(store, path: Path) -> dict:
         with store.capture_batch():
             try:
                 for provider, conversation, records in _groups(stream, selected, present):
-                    if _capture(store, provider, conversation, records, result):
+                    if _capture(store, provider, conversation, records, result, activity_threads):
                         formats.add(provider)
             except _READ_ERRORS:
                 # A file can disappear during the second pass. Keep completed
                 # turns in the current batch consistent with the reported count.
                 result["failures"] += 1
+    result["conversations"] += len(activity_threads)
     if formats:
         result["format"] = next(iter(formats)) if len(formats) == 1 else "mixed"
     return result
