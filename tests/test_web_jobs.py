@@ -432,6 +432,74 @@ class WebJobsTests(unittest.TestCase):
             self.assertEqual(reopened.get_thread(rid)["selected_id"], rid)
             self.assertFalse(reopened.get_status()["background_ai_paused"])
 
+    def test_organizer_includes_backlog_and_indexes_new_cards_without_rescanning_chats(self):
+        app = self.app
+        self.capture()
+        self.chat.side_effect = suggestion
+        self.drain()
+        self.assertEqual(app.get_state()["review_count"], 1)
+        result = app.save_automation({"organize": True})
+        self.assertEqual((result["filed"], result["review_count"]), (1, 0))
+        self.assertTrue(app.get_automation()["organizing"])
+        new = "Cedar needs a map."
+        app._run(lambda: app.store.capture("map.md", new))
+        self.chat.side_effect = None
+        self.chat.return_value = {"proposals": [dict(
+            title="a map", category="idea", project="p1", action="create", target="none",
+            evidence=[dict(passage=0, quote=new, role="proposal")])]}
+        app.jobs.index_turn = True
+        app.jobs.step()
+        self.assertIn("4/4 passages", app.get_state()["ai_status"])
+        with patch.object(Store, "ai_body", side_effect=AssertionError("Archive rescanned")):
+            self.drain()
+        self.assertIn("5/5 passages", app.get_state()["ai_status"])
+        self.assertEqual(len(app.get_projects()["all_items"]), 2)
+        self.assertEqual(app.get_state()["review_count"], 0)
+        self.assertIn("background pass", self.chat.call_args.args[1])
+        app.save_automation({"organize": False})
+        self.assertFalse(app.get_state()["organizing"])
+
+    def test_organizer_handles_history_but_respects_manual_review(self):
+        app = self.app
+        rid = self.capture()
+        app.save_automation({"organize": True})
+        def historical():
+            with app.store.db as db:
+                db.execute("DELETE FROM ai_jobs WHERE revision_id=?", (rid,))
+            app.queue.start_rescan([rid])
+        app._run(historical)
+        self.chat.side_effect = suggestion
+        self.drain()
+        self.assertEqual(app.get_status()["rescan"]["complete"], 1)
+        self.assertFalse(app.get_review()["proposals"])
+        self.assertEqual(len(app.get_projects()["all_items"]), 1)
+        entry = "Consider shorter names"
+        rid = app._run(lambda: app.store.capture("other.md", entry))
+        self.chat.side_effect = None
+        self.chat.return_value = {"proposals": [dict(
+            title="shorter names", category="idea", project="none", action="create", target="none",
+            evidence=[dict(passage=0, quote=entry, role="proposal")])]}
+        app.suggest_revision(rid)
+        self.drain()
+        self.assertEqual(app.get_state()["review_count"], 1)
+        self.assertEqual(len(app.get_projects()["all_items"]), 1)
+
+    def test_organizer_optional_assistant_reports_stay_accessible_outside_review_count(self):
+        app = self.app
+        app.save_automation({"organize": True})
+        app._run(lambda: app.store.capture("reply.md", "Add an offline map", speaker="assistant"))
+        self.chat.return_value = {"proposals": [dict(
+            title="offline map", category="idea", project="none", action="review", target="none",
+            evidence=[dict(passage=0, quote="offline map", role="proposal")])]}
+        self.drain()
+        self.assertEqual(app.get_state()["review_count"], 0)
+        self.assertEqual(app.get_review()["optional"], 1)
+        self.assertEqual(app.get_review()["proposals"], [])
+        proposal, = app.get_review(optional=True)["proposals"]
+        self.assertIn("assistant", proposal["provenance"])
+        app.save_automation({"organize": False})
+        self.assertEqual(app.get_review()["proposals"], [proposal])
+
     def test_automation_is_used_only_for_eligible_background_work(self):
         app = self.app
         app._run(lambda: app.store.capture("auto.md", PROMPT))

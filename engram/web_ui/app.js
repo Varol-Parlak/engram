@@ -232,7 +232,10 @@
       state.search.request++;
       state.search.suggested = null;
       state.conv.request++;
-      if (view === "review") state.review.openedAt = performance.now();
+      if (view === "review") {
+        state.review.openedAt = performance.now();
+        state.review.optional = false;
+      }
       $("#stage").replaceChildren();
     }
     state.view = view;
@@ -1045,10 +1048,34 @@
     };
   }
 
+  function reviewQueue(data, selectedId) {
+    const projects = new Map(data.projects.map(p => [p.id, p.name]));
+    const groups = new Map();
+    for (const p of data.proposals) {
+      const topic = p.target?.title || projects.get(p.defaults.project_id) || "Unfiled";
+      const label = `${topic} · ${p.defaults.kind}`;
+      if (!groups.has(label)) groups.set(label, []);
+      groups.get(label).push(p);
+    }
+    return [...groups].map(([label, group]) => {
+      const rows = group.sort((a, b) => a.title.localeCompare(b.title)).map(p => `
+        <button type="button" class="list-row list-row-col ${p.id === selectedId ? "selected" : ""}" data-prop="${esc(p.id)}">
+          <span class="row-title">${esc(p.title)}</span>
+          <span class="row-meta">${esc(group.length === 1 ? label : p.action)} · ${esc(p.incoming[0].speaker)}</span>
+        </button>`).join("");
+      if (group.length === 1) return rows;
+      return `<details ${group.some(p => p.id === selectedId) ? "open" : ""}>
+        <summary class="list-row" style="cursor:pointer"><span class="row-title">${esc(label)}</span>
+          <span class="pill">${group.length}</span></summary>${rows}</details>`;
+    }).join("");
+  }
+
   async function renderReview() {
     const r = state.review;
-    const data = await api("/api/review");
-    if (state.view !== "review") return;
+    const optional = !!r.optional;
+    const data = await api(optional ? "/api/review?optional=1" : "/api/review");
+    if (state.view !== "review" || optional !== !!r.optional) return;
+    if (!data.organizing) r.optional = false;
     const previousId = $("#rf-title")?.dataset.proposal;
     const same = r.data?.proposals.find((p) => p.id === previousId);
     const draft = same && $("#rf-title") ? ["title", "state", "kind", "project"].map((key) => [key, $(`#rf-${key}`).value]) : [];
@@ -1067,9 +1094,12 @@
         <div class="view-header">
           <div>
             <h1 class="view-title">${data.proposals.length} ${data.proposals.length === 1 ? "suggestion" : "suggestions"}</h1>
-            <p class="view-subtitle">Confirm, edit, or dismiss proposed memories against their exact source passages.</p>
+            <p class="view-subtitle">${r.optional ? "Optional assistant suggestions stay searchable in the original chats. No action needed."
+              : data.organizing ? "Clear memories are filed automatically. Review ambiguous claims or changes here. Undo automatic filing in Activity."
+              : "Confirm, edit, or dismiss proposed memories against their exact source passages."}</p>
           </div>
           <div class="header-actions">
+            ${data.organizing ? `<button type="button" class="btn" id="rev-switch">${r.optional ? "Needs review · " + data.pending : "Optional · " + data.optional}</button>` : ""}
             <button type="button" class="btn" id="rev-trial">${ico("clock", 14)}<span>Local trial</span></button>
             <button type="button" class="btn" id="rev-activity">Activity</button>
           </div>
@@ -1077,15 +1107,8 @@
         ${prop ? `
           <div class="review-grid">
             <section class="card">
-              <div class="pane-head"><h2 class="section-label">Queue</h2></div>
-              <div class="list-scroll">
-                ${data.proposals.map((p) => `
-                  <button type="button" class="list-row list-row-col ${p.id === r.selectedId ? "selected" : ""}" data-prop="${esc(p.id)}">
-                    <span class="row-title">${esc(p.title)}</span>
-                    <span class="row-meta">${esc(p.action)}</span>
-                  </button>
-                `).join("")}
-              </div>
+              <div class="pane-head"><h2 class="section-label">${r.optional ? "Optional" : "Needs review"}</h2></div>
+              <div class="list-scroll">${reviewQueue(data, r.selectedId)}</div>
             </section>
 
             <section class="card">
@@ -1148,6 +1171,11 @@
         `}
       </div>
     `;
+    if ($("#rev-switch")) $("#rev-switch").onclick = () => {
+      r.optional = !r.optional;
+      r.selectedId = null;
+      renderReview();
+    };
     $("#rev-trial").onclick = openTrialModal;
     $("#rev-activity").onclick = openActivityModal;
     stage.querySelectorAll("[data-prop]").forEach((btn) => {
@@ -1257,6 +1285,7 @@
                 <button type="button" class="list-row ${it.id === pr.selectedItemId ? "selected" : ""}" data-itid="${esc(it.id)}">
                   <span class="row-title">${esc(it.title)}</span>
                   <div class="action-wrap" style="flex-shrink:0">
+                    ${it.speaker === "assistant" ? '<span class="pill">Assistant</span>' : ""}
                     <span class="pill">${esc(it.kind)}</span>
                     <span class="pill ${it.display_state === "Likely complete" ? "pill-accent" : ""}">${esc(it.display_state)}</span>
                     ${it.review_links ? `<span class="pill pill-warn">Review links</span>` : ""}
@@ -1497,7 +1526,8 @@
               <div class="kv-row"><span class="kv-key">Embeddings</span><span class="kv-val">${esc(data.ai_status)}</span></div>
               ${Number.isFinite(data.index_progress) ? `<progress value="${data.index_progress}" max="100" aria-label="Indexing progress"></progress>` : ""}
               <div class="kv-row"><span class="kv-key">Analysis</span><span class="kv-val">${esc(data.generation_status)}</span></div>
-              <div class="kv-row"><span class="kv-key">Queue</span><span class="kv-val">${data.ai_waiting} pending · ${data.ai_failed} failed</span></div>
+              <div class="kv-row"><span class="kv-key">Background analysis</span><span class="kv-val">${data.ai_waiting} pending · ${data.ai_failed} failed</span></div>
+              <div class="kv-row"><span class="kv-key">Auto-organize</span><span class="kv-val">${state.meta.organizing ? "On" : "Off"} · ${state.meta.review_count} need review</span></div>
               ${data.rescan ? `<div class="kv-row"><span class="kv-key">Historical pass</span><span class="kv-val">${esc(data.rescan.state)} · ${data.rescan.complete}/${data.rescan.total}</span></div>` : ""}
               ${data.privacy_pause ? `<div class="kv-row"><span class="kv-key">Privacy notice</span><span class="kv-val" style="color:var(--warn)">${esc(data.privacy_pause)}</span></div>` : ""}
             </div>
@@ -2033,9 +2063,13 @@
   async function openAutomationModal() {
     const data = await api("/api/automation");
     openModal({
-      title: "Selective automation",
+      title: "Automation",
       bodyHtml: `
-        <p class="muted" style="margin:0 0 14px;line-height:1.6">Each category needs 100 human reviews with at most two edits or dismissals before it can be enabled.</p>
+        <label class="check-row"><input id="au-organize" type="checkbox" ${data.organizing ? "checked" : ""}>
+          <strong>Auto-organize existing and new suggestions</strong></label>
+        <p class="muted" style="margin:10px 0 16px;line-height:1.6">Save clear memories with their sources and combine matching evidence. Project matches need a name or alias in the passage. Conflicts and changes to existing memories stay in Review. Undo changes in Activity.</p>
+        <div id="au-advanced" ${data.organizing ? "hidden" : ""}>
+        <p class="muted" style="margin:0 0 14px;line-height:1.6">With auto-organize off, individual permissions require 100 human reviews with at most two edits or dismissals.</p>
         <div style="display:flex;flex-direction:column;gap:10px">
           ${data.actions.map((a) => `
             <label class="check-row" style="${a.eligible ? "" : "opacity:0.55"}">
@@ -2043,16 +2077,24 @@
               <span>${esc(a.label)} <span class="row-meta">· ${a.reviewed} reviewed, ${a.wrong} changed</span></span>
             </label>
           `).join("")}
-        </div>
+        </div></div>
       `,
       footHtml: `<button type="button" class="btn" id="au-cancel">Cancel</button><button type="button" class="btn btn-primary" id="au-save">Save choices</button>`,
       onMount: (c) => {
+        const organize = $("#au-organize", c);
+        organize.onchange = () => { $("#au-advanced", c).hidden = organize.checked; };
         $("#au-cancel", c).onclick = closeModal;
         $("#au-save", c).onclick = async () => {
-          const choices = {};
-          c.querySelectorAll("[data-auto]").forEach((el) => { choices[el.dataset.auto] = el.checked; });
-          await api("/api/automation", { method: "POST", body: { choices } });
-          closeModal(); toast("Automation settings saved.");
+          const save = $("#au-save", c);
+          save.disabled = true;
+          try {
+            const choices = { organize: organize.checked };
+            if (!organize.checked) c.querySelectorAll("[data-auto]").forEach((el) => { choices[el.dataset.auto] = el.checked; });
+            const result = await api("/api/automation", { method: "POST", body: { choices } });
+            closeModal();
+            toast(result.filed ? `Filed ${result.filed} suggestions. ${result.review_count} need review.` : "Automation settings saved.");
+            await refreshChrome(true);
+          } catch (e) { save.disabled = false; toast(e.message, true); }
         };
       },
     });
@@ -2160,6 +2202,7 @@
     openModal({
       title: "Analyze older sources",
       bodyHtml: `
+        <p class="muted">${state.meta.organizing ? "Auto-organize will file clear suggestions from this pass." : "Suggestions from this pass will go to Review."}</p>
         <div class="field-row"><label class="field-label">Source contains</label><input class="input" id="hi-src"></div>
         <div class="field-row"><label class="field-label">Project</label><select class="select" id="hi-proj"><option value="all">All projects</option>${projects.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("")}</select></div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">

@@ -8,6 +8,7 @@ and writes smoke-test.ok after exercising capture and search.
 """
 
 import argparse
+from contextlib import ExitStack
 import ctypes
 from ctypes import wintypes
 import json
@@ -27,17 +28,22 @@ def _install_path():
     return Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Engram" / "Engram.exe"
 
 
-def _start_menu_link():
-    # CSIDL_PROGRAMS locates the current user's Programs folder, including redirects.
-    programs = ctypes.create_unicode_buffer(260)
+def _shortcut_path(folder):
+    # Resolve the current user's shell folders, including redirected Desktops.
+    directory = ctypes.create_unicode_buffer(260)
     lookup = ctypes.windll.shell32.SHGetFolderPathW
     lookup.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.HANDLE,
                        wintypes.DWORD, wintypes.LPWSTR)
     lookup.restype = ctypes.c_long
-    result = lookup(None, 2, None, 0, programs)
+    result = lookup(None, folder, None, 0, directory)
     if result != 0:
-        raise OSError(f"Could not locate the Start menu Programs folder ({result:#x})")
-    return Path(programs.value) / "Engram.lnk"
+        raise OSError(f"Could not locate a Windows shortcut folder ({result:#x})")
+    return Path(directory.value) / "Engram.lnk"
+
+
+def _install_for_user(source):
+    # CSIDL_PROGRAMS and CSIDL_DESKTOPDIRECTORY.
+    _install(source, _install_path(), _shortcut_path(2), _shortcut_path(0x10))
 
 
 def _write_shortcut(link, target):
@@ -60,21 +66,24 @@ def _write_shortcut(link, target):
         env=env, capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW,
     )
     if result.returncode or not link.is_file():
-        raise OSError("Windows could not create the Engram Start menu shortcut.")
+        raise OSError("Windows could not create an Engram shortcut.")
 
 
-def _install(source, target, link):
+def _install(source, target, *links):
     target.parent.mkdir(parents=True, exist_ok=True)
-    link.parent.mkdir(parents=True, exist_ok=True)
-    # Stage both files before changing any installed files. Each temporary
-    # directory sits alongside its destination so replacement is atomic.
-    with TemporaryDirectory(dir=target.parent) as exe_dir, TemporaryDirectory(dir=link.parent) as link_dir:
+    # Stage all files before replacing anything. Fresh links clear old Python arguments.
+    with TemporaryDirectory(dir=target.parent) as exe_dir, ExitStack() as stack:
         staged_exe = Path(exe_dir) / target.name
-        staged_link = Path(link_dir) / link.name
         shutil.copyfile(source, staged_exe)
-        _write_shortcut(staged_link, target)
+        staged = {}
+        for link in links:
+            link.parent.mkdir(parents=True, exist_ok=True)
+            folder = stack.enter_context(TemporaryDirectory(dir=link.parent))
+            staged[link] = Path(folder) / link.name
+            _write_shortcut(staged[link], target)
         staged_exe.replace(target)
-        staged_link.replace(link)
+        for link, shortcut in staged.items():
+            shortcut.replace(link)
 
 
 def _show_installer(source, target):
@@ -84,13 +93,13 @@ def _show_installer(source, target):
         if not messagebox.askokcancel(
             "Install Engram",
             f"Install Engram for your Windows account?\n\n{target}\n\n"
-            "Setup will add an Engram shortcut to the Start menu. "
+            "Setup will create or update the Engram shortcuts on the Desktop and Start menu. "
             "Your startup settings will stay as they are.",
             parent=root,
         ):
             return 0
         try:
-            _install(source, target, _start_menu_link())
+            _install_for_user(source)
         except (OSError, subprocess.SubprocessError) as error:
             messagebox.showerror(
                 "Engram setup could not finish",
@@ -98,7 +107,7 @@ def _show_installer(source, target):
                 parent=root,
             )
             return 1
-        messagebox.showinfo("Engram installed", "Open Engram from the Start menu.", parent=root)
+        messagebox.showinfo("Engram installed", "Open Engram from the Desktop or Start menu.", parent=root)
         return 0
     finally:
         root.destroy()

@@ -108,7 +108,7 @@ class VectorIndex:
         self.reconcile(digests, records.__getitem__)
         return self.embed_pending(records.__getitem__, limit)
 
-    def reconcile(self, digests, load):
+    def reconcile(self, digests, load, *, partial=False):
         """Read text only for new or changed records."""
         from . import local_model
 
@@ -117,9 +117,15 @@ class VectorIndex:
             self.db.execute("BEGIN IMMEDIATE")
             current = self.db.execute("SELECT value FROM properties WHERE name='signature'").fetchone()
             if current != (signature,):
+                if partial:
+                    raise ValueError("A changed embedding model needs a full index refresh.")
                 self.db.execute("DELETE FROM records")
                 self.db.execute("INSERT OR REPLACE INTO properties VALUES ('signature', ?)", (signature,))
-            stored = dict(self.db.execute("SELECT key, digest FROM records"))
+            if partial:
+                stored = {key: row[0] for key in digests if (row := self.db.execute(
+                    "SELECT digest FROM records WHERE key=?", (key,)).fetchone())}
+            else:
+                stored = dict(self.db.execute("SELECT key, digest FROM records"))
             invalid = (key for key, digest in stored.items() if digests.get(key) != digest)
             self.db.executemany("DELETE FROM records WHERE key=?", ((key,) for key in invalid))
             for key in digests:

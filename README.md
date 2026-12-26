@@ -34,7 +34,7 @@ For larger contexts, check `ollama ps` with both models loaded, inspect the serv
 * **Ask Engram** (Ctrl+K) answers questions in English or Turkish using your library. Choose a project and dates to narrow the evidence. Try “What changed in the last month?” or “Son bir ayda neler değişti?” Select a citation to inspect the stored passage. Engram checks that each quote appears in its source. The model can still misinterpret evidence. Follow-ups use recent conversation context. Clear the session to start over. Ask sessions are held in memory and excluded from the searchable library.
 * **Connections → Find connections** displays recorded links and repeated wording. Compare the passages before combining evidence. **Projects → Links** lists related memories and lets you reject a link. **Review → Activity** shows changes and undo history.
 * **Search → Suggest** queues the selected message for local analysis. New messages enter a durable queue automatically. The classifier can extract several claims from a note, consult earlier turns on the same branch, compare up to three projects and use relevant active corrections. Assistant suggestions stay attributed to the assistant. The model may leave a note in the archive without creating a suggestion.
-* **Status** shows generation and embedding health separately. If Ollama stops, capture and manual search continue. Failed inputs have a reason and retry action. **Pause background AI** leaves capture and interactive questions available. **Analyze older sources** previews eligible inputs by source, project and date, with a sampled token estimate. Leave filters blank for all eligible unprocessed records. You can pause, resume or cancel a pass. Its suggestions always go to Review.
+* **Status** shows generation and embedding health separately. If Ollama stops, capture and manual search continue. Failed inputs have a reason and retry action. **Pause background AI** leaves capture and interactive questions available. **Analyze older sources** previews eligible inputs by source, project and date, with a sampled token estimate. Leave filters blank for all eligible unprocessed records. You can pause, resume or cancel a pass. Auto-organize applies to new historical passes when enabled. Otherwise all suggestions from the pass go to Review.
 * The sidebar and **Status** show indexing progress. Resume capture after a restore. Automatic indexing waits for AC power and lower load. Use **Status → Retry indexing** after fixing a model problem.
 
 The authoritative `engram.sqlite` contains the original text and events. A separate `vectors.sqlite3` maps overlapping chunks of imported user and assistant text, reference documents, cards and reviewed items to normalized float32 vectors. Standard chunks are up to 1,400 characters with 200 characters of overlap. Search compares cosine similarity locally. Backups omit the disposable vector database. A purge or restore clears the index for rebuilding. Protect both files as private data.
@@ -49,7 +49,7 @@ Each project can supply one UTF-8 README of up to 2 MB and up to 100 recent comm
 
 ## Use the desktop app
 
-Open `dist\EngramSetup.exe` from a local build or run `python -m engram` from this directory. Setup asks before installing a per-user copy and Start menu shortcut. Use `EngramSetup.exe --portable` to skip installation. Both modes use the same local library. Builds are unsigned.
+Open `dist\EngramSetup.exe` from a local build or run `python -m engram` from this directory. Exit the running tray app before upgrading. Setup installs a per-user copy and updates the Desktop and Start menu shortcuts to launch that copy. Use `EngramSetup.exe --portable` to skip installation. Both modes use the same local library. Builds are unsigned.
 
 Press F1 for shortcuts, Ctrl+1 through Ctrl+8 for the tabs in order, or Ctrl+Tab to cycle through them. Ctrl+Shift+D switches between light and dark mode. Engram remembers this preference.
 
@@ -85,7 +85,13 @@ Opening a v1 or v2 library creates a verified `*.pre-v3-*.db` backup before upgr
 
 ## Optional automation
 
-All switches start off. **Status → Automation** shows separate counts for eligible operations. Each requires at least 100 qualifying active human reviews with at most two corrections or dismissals and explicit opt-in. New project assignments, new commitments, uncertain proposals, inferred preferences and standalone links require review. **Keep automation off for this development build.** The [release scorecard](docs/memory-results.md) records the outstanding failures.
+Choose **Status → Automation → Auto-organize** to process existing and future background suggestions. The setting starts off in new libraries and resets after restore. Search and indexing work independently of review.
+
+Engram checks quoted evidence and attribution before saving a new memory or attaching matching evidence. It only uses a suggested project when its name or alias appears unambiguously in the passage. Otherwise the memory goes to **Projects → Unfiled**. Assistant reports keep their attribution. The classifier can still make mistakes. Use **Review → Activity** to inspect and undo automatic filing.
+
+**Review** groups suggestions by project or target and kind. Changes to existing claims, conflicting evidence, uncertain user claims, and individual suggestions requested through **Search → Suggest** stay here. **Optional** shows unresolved assistant-only suggestions that would make no change to an existing memory. You can leave them there indefinitely. Switching off auto-organize returns them to the combined queue and keeps already filed memories.
+
+With auto-organize off, separate permissions for individual actions still require 100 qualifying active human reviews with at most two corrections or dismissals and explicit opt-in. See the [release scorecard](docs/memory-results.md) for known classification limitations.
 
 ## Test and measure
 
@@ -117,4 +123,4 @@ py -3.12 -m venv .venv
 .\build.ps1
 ```
 
-To remove the installed app, use **Status** to disable sign-in launch if enabled, exit Engram, then remove the Engram Start menu shortcut and `%LOCALAPPDATA%\Programs\Engram\Engram.exe`. Keep the separate library folder unless you intend to remove the saved data too.
+To remove the installed app, use **Status** to disable sign-in launch if enabled, exit Engram, then remove the Engram Desktop and Start menu shortcuts and `%LOCALAPPDATA%\Programs\Engram\Engram.exe`. Keep the separate library folder unless you intend to remove the saved data too.

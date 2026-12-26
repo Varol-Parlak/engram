@@ -55,6 +55,14 @@ ambiguous target or action. A changed decision creates a fresh decision with a s
 the earlier decision. Scope and question identify what a decision settles. Use relevant descriptions
 and corrections to distinguish similarly named projects."""
 
+_ORGANIZE = """
+This is a background pass over personal history. Keep only durable claims. A past request
+for an answer, generation or troubleshooting is not a continuing personal task. Skip generic
+instructions, examples, lists of possible fixes and speculation in assistant replies. Keep a
+specific reusable solution attributed to its author. Choose project none when a passage does
+not name a project or alias. Use review for meaningful conflicts or unclear commitments.
+"""
+
 
 def _object(properties):
     return {"type": "object", "required": list(properties), "additionalProperties": False,
@@ -250,7 +258,7 @@ def _fragments(text, maximum):
             remaining = remaining[len(part):]
 
 
-def windows(library, rid, settings, *, stages=("branch", "projects", "corrections")):
+def windows(library, rid, settings, *, stages=("branch", "projects", "corrections"), organize=False):
     """Keep all eligible text in short notes and overlap the long ones."""
     from collections import Counter
     from . import intelligence
@@ -258,7 +266,7 @@ def windows(library, rid, settings, *, stages=("branch", "projects", "correction
 
     store = library.store
     predict = min(1800, max(512, settings.num_ctx // 5))
-    total = model_settings.input_budget(settings, _SYSTEM, predict)
+    total = model_settings.input_budget(settings, _SYSTEM + _ORGANIZE if organize else _SYSTEM, predict)
     if total < 200:
         raise local_model.ModelError("The selected context is too small for memory classification.")
     # The complete thought and response take precedence over optional material.
@@ -432,7 +440,8 @@ def suggest(context, settings=model_settings.DEFAULT):
     for window in context["windows"]:
         wire = _wire(window)
         content, schema, _, _, _ = wire
-        output = local_model.chat(settings, _SYSTEM, _json(content), predict, schema=schema)
+        system = _SYSTEM + _ORGANIZE if context.get("organize") else _SYSTEM
+        output = local_model.chat(settings, system, _json(content), predict, schema=schema)
         candidates = output.get("proposals") if isinstance(output, dict) else None
         if not isinstance(candidates, list) or len(candidates) > _MAX_PROPOSALS:
             raise local_model.ModelError("Local model returned an invalid memory list.")

@@ -271,15 +271,17 @@ class Library:
                         or p["project_id"] in i.get("origins", []))]
         return matches[0] if len(matches) == 1 else None
 
-    def prompt(self, rid=None, *, skip=(), settings=None, stages=("branch", "projects", "corrections")):
+    def prompt(self, rid=None, *, skip=(), settings=None, stages=("branch", "projects", "corrections"),
+               organize=False):
         if rid is None:
             rid = next((r[0] for r in self.store.db.execute("SELECT id FROM revisions ORDER BY rowid")
                         if r[0] not in self.processed and r[0] not in skip), None)
         if rid is None or not self.store.db.execute("SELECT 1 FROM revisions WHERE id=?", (rid,)).fetchone():
             return None
         epoch = self.store.ai_epoch()
-        windows = classifier.windows(self, rid, settings or Settings.from_store(self.store), stages=stages)
-        return rid, dict(revision_id=rid, epoch=epoch, windows=windows)
+        windows = classifier.windows(self, rid, settings or Settings.from_store(self.store), stages=stages,
+                                     organize=organize)
+        return rid, dict(revision_id=rid, epoch=epoch, windows=windows, organize=organize)
 
     def _proposal(self, rid, raw, model, context, review_only):
         self._validate(raw, strict=context is not None)
@@ -469,9 +471,20 @@ class Library:
             raise ValueError("The supporting reviewed memories changed. Evaluate the preference again.")
         old, fields = self.review_defaults(proposal_id)
         action = policy.classify(self, p, for_review=True)
-        if automatic and (edits or operation or target_id or not action
-                          or not policy.stats(self, action)["enabled"] or not policy.classify(self, p)):
-            raise ValueError("This proposal requires review.")
+        if automatic:
+            if edits or operation or target_id:
+                raise ValueError("Automatic filing cannot override a proposal.")
+            if policy.organizing(self):
+                plan = policy.filing_plan(self, p)
+                if not plan:
+                    raise ValueError("This proposal requires review.")
+                operation, target_id, project = plan
+                if (target_id and p.get("target_id")
+                        and p["versions"].get(target_id) != item_version(self.items[target_id])):
+                    raise ValueError("The target changed. Review this evidence.")
+                p = dict(p, project_id=project)
+            elif not action or not policy.stats(self, action)["enabled"] or not policy.classify(self, p):
+                raise ValueError("This proposal requires review.")
         requested = p.get("action") or ("update" if old else "create")
         operation = operation or requested
         if operation not in ("create", "update", "attach", "link"):

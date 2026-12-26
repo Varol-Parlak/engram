@@ -9,13 +9,14 @@ from .search import fold, score
 from .vectors import VectorIndex, CHUNK_SIZE
 
 
-def cards(library):
+def cards(library, *, item_ids=None):
     store = library.store
-    for pid, p in library.projects.items():
+    for pid, p in (library.projects.items() if item_ids is None else ()):
         body = "\n".join(filter(None, (p["name"], ", ".join(p["aliases"]), p["description"])))
         if store.ai_text(body):
             yield "p:" + pid, p["name"], pid, body
-    for kid, item in library.items.items():
+    for kid in library.items if item_ids is None else item_ids:
+        item = library.items[kid]
         body = "\n".join(filter(None, (item["title"], ", ".join(item["tags"]))))
         if library.safe_item(item) and store.ai_text(body, evidence=item.get("evidence", ())):
             yield "i:" + kid, item["title"], item["project_id"], body
@@ -70,7 +71,8 @@ def synchronize(path, records, limit=32, retry=False):
         return index.sync(records, limit=limit)
 
 
-def index_batch(database, path, catalog, reconcile, retry=False, limit=48, epoch=None, *, cancelled=None):
+def index_batch(database, path, catalog, reconcile, retry=False, limit=48, epoch=None, *, cancelled=None,
+                added_cards=()):
     """Resume from the sidecar queue without rereading the entire chat archive."""
     from .store import Store, digest
 
@@ -121,6 +123,8 @@ def index_batch(database, path, catalog, reconcile, retry=False, limit=48, epoch
             if not current():
                 raise ValueError("Privacy settings changed during indexing")
             index.reconcile(digests, load)
+        elif added_cards and current():
+            index.reconcile({k: digest(catalog[k]) for k in added_cards if k in catalog}, load, partial=True)
         return index.embed_pending(load, limit, guard=current)
 
 

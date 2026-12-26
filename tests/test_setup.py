@@ -43,6 +43,18 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(list(self.target.parent.iterdir()), [self.target])
         self.assertEqual(list(self.link.parent.iterdir()), [self.link])
 
+    def test_install_replaces_old_desktop_launcher_with_installed_target(self):
+        desktop = self.home / "Desktop" / "Engram.lnk"
+        desktop.parent.mkdir()
+        desktop.write_text("pythonw.exe -m engram")
+        with (patch.object(setup, "_install_path", return_value=self.target),
+              patch.object(setup, "_shortcut_path", side_effect={2: self.link, 16: desktop}.__getitem__),
+              patch.object(setup, "_write_shortcut", side_effect=lambda link, target: link.write_text(str(target)))):
+            setup._install_for_user(self.source)
+        self.assertEqual(desktop.read_text(), str(self.target))
+        self.assertEqual(self.link.read_text(), str(self.target))
+        self.assertEqual(self.target.read_bytes(), self.source.read_bytes())
+
     def test_cancel_setup_leaves_existing_files_alone(self):
         with (
             patch.object(setup.tk, "Tk") as root,

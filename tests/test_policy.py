@@ -61,6 +61,71 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(policy.stats(self.library, "memory_create"),
                          dict(reviewed=100, wrong=2, eligible=True, enabled=False))
 
+    def test_organizer_files_backlog_and_new_claims_with_undo_and_restore(self):
+        pid = self.library.project("Cedar", aliases=["Cedro"])
+        self.capture("A map for Cedro", project_id=pid)
+        self.capture("Unrelated idea", project_id=pid)
+        self.capture("Check this manually", review_only=True)
+        self.assertEqual(policy.set_organizing(self.library, True), 2)
+        self.assertEqual({i["title"]: i["project_id"] for i in self.library.items.values()},
+                         {"A map for Cedro": pid, "Unrelated idea": None})
+        self.assertEqual(len(self.library.proposals), 1)
+        self.assertEqual(policy.run(self.library), 0)
+        self.assertIsNone(self.capture("Buy paint", kind="task", state="open"))
+        self.assertEqual(self.library.history()[0]["actor"], "automation")
+        self.library.undo(self.library.history()[0]["seq"])
+        self.assertEqual(len(self.library.items), 2)
+        self.assertTrue(policy.organizing(Library(self.store)))
+        self.assertEqual(policy.stats(self.library, "memory_create")["reviewed"], 0)
+        backup = self.base / "backup.db"
+        self.store.backup(backup)
+        restore(backup, self.base / "restored.db")
+        restored = Store(self.base / "restored.db")
+        self.addCleanup(restored.close)
+        self.assertFalse(policy.organizing(Library(restored)))
+
+    def test_organizer_keeps_uncertainty_changed_sources_and_conflicts_for_review(self):
+        old = self.capture("Edit this note")
+        self.store.capture("capture-0.md", "Newer text", root="capture-0")
+        self.assertEqual(policy.set_organizing(self.library, True), 0)
+        self.assertIn(old["id"], self.library.proposals)
+        self.assertIsNotNone(self.capture("Check scope", uncertainty="unclear"))
+        self.assertIsNotNone(self.capture("Reconsider", action="review"))
+        self.assertIsNotNone(self.capture("Is this a task?", kind="task", state="open"))
+        self.assertIsNotNone(self.capture("Potential preference", strength="inferred"))
+        self.assertIsNotNone(self.capture("Counterexample", role="contradiction"))
+        self.assertFalse(self.library.items)
+        self.assertIsNone(self.capture("Test offline sync", kind="task", state="open"))
+        task, = self.library.items.values()
+        rid = self.store.capture("next.md", "Test offline sync finished", written="2025-04-01", uncertain=False)
+        submit(self.library, rid, dict(title=task["title"], quote="Test offline sync finished",
+               kind="task", state="done", action="update", strength="verified", role="verification",
+               target_id=task["id"]))
+        self.assertEqual(self.library.items[task["id"]]["state"], "open")
+        self.assertTrue(any(p["revision_id"] == rid for p in self.library.proposals.values()))
+
+    def test_organizer_groups_repeated_evidence_and_preserves_its_author(self):
+        policy.set_organizing(self.library, True)
+        for n, body in enumerate(("Try a map", "TRY A MAP", "Try a map in a different region")):
+            rid = self.store.capture(f"reply-{n}", body, root=str(n), speaker="assistant")
+            submit(self.library, rid, dict(title=body[:9], quote=body, strength="reported", role="proposal"))
+        item, = self.library.items.values()
+        self.assertEqual((item["speaker"], len(item["evidence"])), ("assistant", 2))
+        self.assertEqual(len(self.library.proposals), 1)
+        self.assertEqual(self.library.history()[0]["action"], "Auto attach")
+        self.library.undo(self.library.history()[0]["seq"])
+        self.assertEqual(len(self.library.items[item["id"]]["evidence"]), 1)
+
+    def test_organizer_rechecks_exclusions_and_rejects_unverified_automatic_overrides(self):
+        proposal = self.capture("A local backup")
+        self.store.forget_span(proposal["revision_id"], 0, len(proposal["quote"]))
+        self.assertEqual(policy.set_organizing(self.library, True), 0)
+        self.assertFalse(self.library.items)
+        ambiguous = self.capture("Need context", uncertainty="missing")
+        with self.assertRaises(ValueError):
+            self.library.accept(ambiguous["id"], automatic=True, operation="create")
+        self.assertFalse(self.library.items)
+
     def test_restore_resets_permission_and_preserves_review_history(self):
         self.review_ideas(100)
         policy.enable(self.library, "memory_create", True)

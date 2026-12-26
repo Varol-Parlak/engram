@@ -6,7 +6,7 @@ import sqlite3
 from threading import Event
 from time import monotonic
 
-from . import classifier, intelligence as ai, local_model, observations, preferences, windows
+from . import classifier, intelligence as ai, local_model, observations, policy, preferences, windows
 from .local_model import ModelError, ModelUnavailable
 from .model_settings import Settings
 from .store import Store
@@ -65,6 +65,7 @@ class IndexBatch:
     reconcile: bool
     retry: bool
     epoch: tuple
+    added_cards: tuple = ()
     cancelled: Event = field(default_factory=Event)
 
 
@@ -77,6 +78,7 @@ class LocalJobs:
         self.dirty = True
         self.pending = self.retry_vectors = self.index_turn = False
         self.catalog = {}
+        self.added_cards = set()
         self.generation = Backend()
         self.embedding = Backend()
         self.continuation = self.active = None
@@ -84,6 +86,7 @@ class LocalJobs:
 
     def invalidate(self, *, reset=False, capture=False):
         self.dirty = True
+        self.added_cards.clear()
         self.next_queue_check = 0
         if capture:
             return
@@ -140,7 +143,8 @@ class LocalJobs:
         try:
             if isinstance(work, IndexBatch):
                 result = ai.index_batch(app.db_path, app.vec_path, work.catalog, work.reconcile,
-                                        work.retry, 16, work.epoch, cancelled=work.cancelled)
+                                        work.retry, 16, work.epoch, cancelled=work.cancelled,
+                                        added_cards=work.added_cards)
             else:
                 context = dict(work.context, windows=[work.context["windows"][work.index]])
                 result = classify(app.db_path, context["epoch"], context, work.settings, work.claim, work.cancelled)
@@ -156,7 +160,7 @@ class LocalJobs:
                 or not app.store.ai_available() or self.active):
             return None
         paused = app.store.get("background_ai_paused", False)
-        can_index = not paused and self.embedding.available() and (self.dirty or self.pending)
+        can_index = not paused and self.embedding.available() and (self.dirty or self.pending or self.added_cards)
         can_classify = self.generation.available() and (
             self.continuation is not None or monotonic() >= self.next_queue_check)
         if not (can_index or can_classify):
@@ -175,7 +179,9 @@ class LocalJobs:
         if can_index:
             if self.dirty:
                 self.catalog = {key: body for key, _, _, body in ai.cards(app.library)}
-            self.active = IndexBatch(self.catalog, self.dirty, self.retry_vectors, app.store.ai_epoch())
+            self.active = IndexBatch(self.catalog, self.dirty, self.retry_vectors, app.store.ai_epoch(),
+                                     tuple(self.added_cards))
+            self.added_cards.clear()
             self.retry_vectors = self.dirty = self.index_turn = False
             self.embedding.state = "Indexing"
             app.ai_status = "Nomic · Indexing locally…"
@@ -207,7 +213,8 @@ class LocalJobs:
                 elif claim.operation == PREFERENCES:
                     prompt = preferences.prompt(app.library, claim.revision_id, settings)
                 else:
-                    prompt = app.library.prompt(claim.revision_id, settings=settings)
+                    organize = not claim.manual and policy.organizing(app.library)
+                    prompt = app.library.prompt(claim.revision_id, settings=settings, organize=organize)
                 if not prompt or not prompt[1]["windows"]:
                     with app.store.db:
                         self.queue.complete(app.store.db, claim)
@@ -268,9 +275,11 @@ class LocalJobs:
                 self.continuation = work
                 return
             before = len(app.library.events)
+            organizing = policy.organizing(app.library)
+            waiting = app._review_count() if organizing else 0
             count = app.library.queue_local(
                 claim.revision_id, work.proposals, model=work.settings.model, context=work.context,
-                review_only=bool(claim.rescan_id or claim.manual or claim.operation == PREFERENCES),
+                review_only=bool((claim.rescan_id and not organizing) or claim.manual or claim.operation == PREFERENCES),
                 completion=lambda db: self.queue.complete(db, claim))
         except Exception as exc:
             self._classification_failed(claim, exc)
@@ -278,7 +287,22 @@ class LocalJobs:
         app._schedule_model_check(work.settings.model)
         # Proposals are review-only data. Rebuild generated pages and vectors when
         # automation also accepted a change, not for every sentence in an import.
-        if len(app.library.events) > before + 1:
+        changes = app.library.events[before + 1:]
+        if organizing:
+            count = app._review_count() - waiting
+        if changes and organizing:
+            # Filing only adds cards or attaches evidence. Neither operation changes
+            # the original transcript or requires rereading every source.
+            if not self.dirty:
+                created = {event["data"]["effect"]["item_id"] for event in changes
+                           if event["data"]["effect"]["created"]}
+                for key, _, _, body in ai.cards(app.library, item_ids=created):
+                    self.catalog[key] = body
+                    self.added_cards.add(key)
+            app._invalidate_findings_locked()
+            app._views_sync()
+            app.notice = f"Auto-organized {len(changes)} · {app._review_count()} need review"
+        elif changes:
             app._changed_locked()
         else:
             app.revision += 1

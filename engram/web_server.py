@@ -360,7 +360,8 @@ class EngramService:
                 privacy_revision=self.privacy_revision,
                 ai_epoch=json.dumps(self.store.ai_epoch()),
                 view_conflicts=self.view_conflicts,
-                review_count=len(self.library.proposals),
+                review_count=self._review_count(),
+                organizing=policy.organizing(self.library),
                 generation_status=self.jobs.generation.state if self.local_ai else "Local AI disabled",
                 ai_status=self.ai_status,
                 index_progress=self.index_progress,
@@ -666,16 +667,26 @@ class EngramService:
         return self._run(_build)
 
     # --- Review, Activity, Trial ---
-    def get_review(self):
+    def _review_count(self):
+        if not policy.organizing(self.library):
+            return len(self.library.proposals)
+        return sum(not policy.optional_report(p) for p in self.library.proposals.values())
+
+    def get_review(self, optional=False):
         def _build():
+            organizing = policy.organizing(self.library)
+            pending = self._review_count()
             proposals = []
             for proposal in self.library.proposals.values():
+                if organizing and policy.optional_report(proposal) != optional:
+                    continue
                 target, defaults = self.library.review_defaults(proposal["id"])
                 engine = proposal.get("engine", "rules-v1")
                 details = [
                     proposal.get("action", "create").capitalize(),
                     engine,
                     proposal.get("strength"),
+                    proposal.get("speaker"),
                     proposal.get("assessment"),
                     proposal.get("uncertainty"),
                     proposal.get("reason"),
@@ -714,7 +725,8 @@ class EngramService:
                 )
                 for item in _ordered(self.library.items.values(), "title")
             ]
-            return dict(proposals=proposals, projects=projects, items=existing_items, kinds=KINDS, states=STATES)
+            return dict(proposals=proposals, projects=projects, items=existing_items, kinds=KINDS, states=STATES,
+                        organizing=organizing, pending=pending, optional=len(self.library.proposals) - pending)
 
         return self._run(_build)
 
@@ -740,7 +752,7 @@ class EngramService:
             self.library.accept(proposal_id, **kw)
             self._record_trial_sample(elapsed)
             self._changed_locked()
-            return dict(ok=True, review_count=len(self.library.proposals))
+            return dict(ok=True, review_count=self._review_count())
 
         return self._run(_do)
 
@@ -749,7 +761,7 @@ class EngramService:
             self.library.dismiss(proposal_id)
             self._record_trial_sample(elapsed)
             self._changed_locked()
-            return dict(ok=True, review_count=len(self.library.proposals))
+            return dict(ok=True, review_count=self._review_count())
 
         return self._run(_do)
 
@@ -874,6 +886,7 @@ class EngramService:
                     id=item["id"],
                     title=item["title"],
                     kind=item["kind"],
+                    speaker=item.get("speaker"),
                     state=item["state"],
                     display_state=state,
                     review_links=review_links,
@@ -1468,7 +1481,7 @@ class EngramService:
 
     def get_automation(self):
         def _build():
-            return dict(actions=[
+            return dict(organizing=policy.organizing(self.library), actions=[
                 dict(key=action, label=label, **policy.stats(self.library, action))
                 for action, label in policy.ACTIONS.items()
             ])
@@ -1477,11 +1490,20 @@ class EngramService:
 
     def save_automation(self, choices: dict):
         def _do():
+            if "organize" in choices and type(choices["organize"]) is not bool:
+                raise ValueError("Choose whether to organize automatically.")
             for action in policy.ACTIONS:
                 if action in choices:
                     policy.enable(self.library, action, bool(choices[action]))
-            self.jobs.invalidate()
-            return dict(ok=True)
+            filed = 0
+            if "organize" in choices:
+                filed = policy.set_organizing(self.library, choices["organize"])
+            if filed:
+                self._changed_locked()
+            else:
+                self.jobs.invalidate()
+                self.revision += 1
+            return dict(ok=True, filed=filed, review_count=self._review_count())
 
         return self._run(_do)
 
@@ -1746,7 +1768,7 @@ class EngramWebServer:
                     elif path.startswith("/api/evidence/"):
                         self._json(service.get_evidence(unquote(path.removeprefix("/api/evidence/"))))
                     elif path == "/api/review":
-                        self._json(service.get_review())
+                        self._json(service.get_review(optional=arg("optional") == "1"))
                     elif path == "/api/activity":
                         self._json(service.get_activity())
                     elif path == "/api/trial":
