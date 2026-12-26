@@ -118,6 +118,6 @@ def purge(library, source_id, folder: Path):
     library.rebuild()
     for action in policy.ACTIONS:
         policy.stats(library, action)
-    store.rebuild()
+    store.invalidate_index()
     store.db.execute("VACUUM")
     views.generate_library(folder, library)

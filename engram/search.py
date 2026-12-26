@@ -11,7 +11,7 @@ _TURKISH_CASE = str.maketrans({"I": "ı", "İ": "i"})
 _WORD = re.compile(r"([^\W_]+)(?:['’][^\W_]+)?")
 _STOP_WORDS = frozenset(
     "a an and are as at be by for from in is it my of on or that the to with "
-    "bir bu da de en icin ile mi mu su ve veya".split()
+    "benim bir bu da de en icin ile mi mu su ve veya".split()
 )
 _CASE_SUFFIXES = (
     "a", "e", "i", "u", "ya", "ye", "yi", "yu", "ni", "nu", "na", "ne",
@@ -97,6 +97,7 @@ _CONCEPTS = (
     ("apostrophe", "single quote", "kesme isareti", "tirnak"),
     ("export", "disa aktar", "disa aktarma"),
     ("screenshot", "screen capture", "ekran goruntusu"),
+    ("name", "isim", "ismi", "ismim"),
 )
 _ALIASES_BY_FIRST_WORD = defaultdict(list)
 for _concept_id, _group in enumerate(_CONCEPTS):

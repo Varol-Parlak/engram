@@ -58,6 +58,7 @@ def _write_shortcut(link, target):
         $link = $shell.CreateShortcut($env:ENGRAM_SHORTCUT)
         $link.TargetPath = $env:ENGRAM_TARGET
         $link.WorkingDirectory = Split-Path -LiteralPath $env:ENGRAM_TARGET
+        $link.IconLocation = "$env:ENGRAM_TARGET,0"
         $link.Description = 'Engram'
         $link.Save()
     """

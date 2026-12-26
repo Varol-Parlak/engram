@@ -129,3 +129,35 @@ class VectorIndexTests(unittest.TestCase):
         self.model.embed.side_effect = remove_during_embed
         self.assertEqual(self.index.sync({"r:a": "near"})["total"], 0)
         self.model.embed.assert_called_once()
+
+    def test_search_scores_before_allowed_and_preserves_tie_order(self):
+        vectors = {
+            "top_blocked": [1, 0],
+            "tie_b": [0.8, 0.6],
+            "tie_c": [0.8, 0.6],
+            "tie_d": [0.8, 0.6],
+            "low": [-1, 0],
+        }
+
+        def embed(texts, *, query=False):
+            return [[1, 0]] if query else [vectors[text] for text in texts]
+
+        self.model.embed.side_effect = embed
+        self.index.sync({
+            "r:a": "top_blocked",
+            "r:b": "tie_b",
+            "r:c": "tie_c",
+            "r:d": "tie_d",
+            "r:z": "low",
+        })
+        checked = []
+
+        def allowed(key, _checksum):
+            checked.append(key)
+            return key != "r:a"
+
+        hits = self.index.search("query", limit=2, allowed=allowed)
+        self.assertEqual([key for key, _, _ in hits], ["r:b", "r:c"])
+        self.assertEqual(checked, ["r:a", "r:b", "r:c"])
+        self.assertAlmostEqual(hits[0][2], 0.8)
+        self.assertAlmostEqual(hits[1][2], 0.8)

@@ -203,7 +203,7 @@ class EngramService:
                 self.privacy_revision += 1
                 self.ask_cancel.set()
                 self._history_preview = None
-                self.store.index = None
+                self.store.invalidate_index()
                 self._invalidate_findings_locked()
                 self.jobs.invalidate(reset=True)
                 self.library.rebuild()
@@ -1442,7 +1442,7 @@ class EngramService:
     def rebuild_views(self, *, confirm=False):
         def _do():
             self.library.rebuild()
-            self.store.rebuild()
+            self.store.invalidate_index()
             self._views_sync(confirm=confirm)
             return dict(ok=not self.view_conflicts, notice=self.notice, conflicts=self.view_conflicts)
 
@@ -1650,7 +1650,7 @@ class EngramService:
         finally:
             def _refresh():
                 self.importing = False
-                self.store.index = None
+                self.store.invalidate_index()
                 self._sync_chats()
                 self.library.rebuild()
                 self._changed_locked()

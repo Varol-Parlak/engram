@@ -32,6 +32,8 @@ class SearchTests(unittest.TestCase):
         self.assertGreater(score("yedekler", "Back up the project files."), 0)
         self.assertGreater(score("son tarih", "Confirm the due date with Julia."), 0)
         self.assertEqual(score("son tarih", "Confirm the due date with Julia.", semantic=False), 0)
+        self.assertGreater(score("ismim", "my name is Varol"), 0)
+        self.assertEqual(score("benim", "benim notum"), 0)
 
     def test_rank_prefers_literal_hits_and_preserves_tie_order(self):
         passages = ["Yeni bildirim ayarları", "Notification settings", "One notification", "Trip plans"]

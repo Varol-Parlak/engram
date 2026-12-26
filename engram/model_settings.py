@@ -12,7 +12,7 @@ def local_name(name):
 @dataclass(frozen=True)
 class Settings:
     model: str = "qwen3.5:9b"
-    num_ctx: int = 16384
+    num_ctx: int = 8192
     num_batch: int = 128
     temperature: float = 0.0
     think: bool = False

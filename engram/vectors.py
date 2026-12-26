@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 import sqlite3
 import struct
+import sys
 from typing import Iterable
 from uuid import uuid4
 
@@ -193,15 +194,35 @@ class VectorIndex:
             raise local_model.ModelError("Invalid query embedding") from error
         layout = struct.Struct(f"<{len(vector)}f")
         query_vector = layout.unpack(query_blob)
+        little_endian = sys.byteorder == "little"
         rows = self.db.execute("SELECT key, offset, vector, digest " + eligible + " ORDER BY key, offset", (signature,))
 
-        def matches():
-            for key, offset, blob, checksum in rows:
-                if len(blob) == layout.size and (allowed is None or allowed(key, checksum)):
-                    score = math.sumprod(query_vector, layout.unpack(blob))
-                    yield key, offset, max(-1.0, min(1.0, score))
+        if allowed is None:
+            def matches():
+                for key, offset, blob, _ in rows:
+                    if len(blob) == layout.size:
+                        values = memoryview(blob).cast("f") if little_endian else layout.unpack(blob)
+                        score = math.sumprod(query_vector, values)
+                        yield key, offset, max(-1.0, min(1.0, score))
 
-        result = heapq.nlargest(limit, matches(), key=lambda match: match[2])
+            result = heapq.nlargest(limit, matches(), key=lambda match: match[2])
+            return result if guard is None or guard() else []
+
+        scored = []
+        for key, offset, blob, checksum in rows:
+            if len(blob) == layout.size:
+                values = memoryview(blob).cast("f") if little_endian else layout.unpack(blob)
+                score = math.sumprod(query_vector, values)
+                scored.append((max(-1.0, min(1.0, score)), key, offset, checksum))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        if guard is not None and not guard():
+            return []
+        result = []
+        for score, key, offset, checksum in scored:
+            if allowed(key, checksum):
+                result.append((key, offset, score))
+                if len(result) == limit:
+                    break
         return result if guard is None or guard() else []
 
     def remove(self, keys: Iterable[str]):

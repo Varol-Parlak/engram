@@ -1,4 +1,5 @@
 """SQLite is authoritative. The in-memory passage index can always be discarded."""
+from collections import OrderedDict
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import hashlib
@@ -8,6 +9,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
+import threading
 from time import monotonic
 from urllib.parse import unquote
 from uuid import uuid4
@@ -31,6 +33,117 @@ def digest(text):
 def passages(body):
     for match in re.finditer(r"\S[^\r\n]*", body):
         yield match.start(), match[0].rstrip()
+
+
+_FTS_LOCK = threading.Lock()
+_FTS_CACHE: OrderedDict[tuple[str, int, int], "_FtsPassageIndex"] = OrderedDict()
+_FTS_CACHE_MAX = 2
+
+
+def _file_identity(path: Path) -> tuple[str, int, int]:
+    resolved = Path(path).resolve()
+    info = resolved.stat()
+    return str(resolved), info.st_dev, info.st_ino
+
+
+def _evict_fts(path: Path) -> None:
+    try:
+        target = str(Path(path).resolve())
+    except OSError:
+        return
+    with _FTS_LOCK:
+        stale = [key for key in _FTS_CACHE if key[0] == target]
+        for key in stale:
+            _FTS_CACHE.pop(key).close()
+
+
+def _fts_norm(text: str) -> str:
+    return text.replace("I", "i").replace("İ", "i").replace("ı", "i")
+
+
+def _fts_term(token: str, *, prefix: bool = False) -> str:
+    escaped = token.replace('"', '""')
+    return f'"{escaped}"*' if prefix else f'"{escaped}"'
+
+
+def _fts_query(query_words: dict[str, set[str]], query_concepts: dict[int, float]) -> str:
+    clauses = []
+    for word, forms in query_words.items():
+        stem = min(forms, key=len)
+        clauses.append(_fts_term(stem, prefix=True) if len(stem) >= 4 else _fts_term(word))
+    for concept_id in query_concepts:
+        for alias in search._CONCEPTS[concept_id]:
+            parts = alias.split()
+            tokens = []
+            for part in parts:
+                if len(part) > 3 and part.endswith("y"):
+                    tokens.append(_fts_term(part[:-1], prefix=True))
+                elif len(part) >= 3:
+                    tokens.append(_fts_term(part, prefix=True))
+                else:
+                    tokens.append(_fts_term(part))
+            if len(tokens) == 1:
+                clauses.append(tokens[0])
+            else:
+                clauses.append("(" + " AND ".join(tokens) + ")")
+    return " OR ".join(dict.fromkeys(clauses))
+
+
+class _FtsPassageIndex:
+    """In-memory SQLite FTS5 passage index for fast candidate lookup without disk plaintext."""
+
+    def __init__(self, store: "Store", signature: tuple):
+        self.signature = signature
+        self.lock = threading.Lock()
+        self.db = sqlite3.connect(":memory:", check_same_thread=False)
+        try:
+            self.db.execute(
+                "CREATE VIRTUAL TABLE passages USING fts5("
+                "rid UNINDEXED, off UNINDEXED, ord UNINDEXED, written UNINDEXED, raw UNINDEXED, norm, "
+                "tokenize='unicode61 remove_diacritics 2')"
+            )
+            hidden = store.history_sources()
+            rows = store.db.execute(
+                "SELECT id, source_id, written, body FROM revisions ORDER BY written DESC, rowid DESC"
+            )
+
+            def entries():
+                order = 0
+                for rid, sid, written, body in rows:
+                    if sid in hidden:
+                        continue
+                    day = written[:10]
+                    for offset, line in passages(body):
+                        yield (rid, offset, order, day, line, _fts_norm(line))
+                        order += 1
+
+            self.db.executemany(
+                "INSERT INTO passages(rid, off, ord, written, raw, norm) VALUES (?,?,?,?,?,?)",
+                entries(),
+            )
+        except BaseException:
+            self.db.close()
+            raise
+
+    def close(self) -> None:
+        with self.lock:
+            self.db.close()
+
+    def candidates(self, fts_expr: str, *, since: str = "", until: str = "", limit: int | None = None):
+        clauses = ["passages MATCH ?"]
+        params: list = [fts_expr]
+        if since:
+            clauses.append("written >= ?")
+            params.append(since)
+        if until:
+            clauses.append("written <= ?")
+            params.append(until)
+        sql = f"SELECT rid, off, ord, raw FROM passages WHERE {' AND '.join(clauses)} ORDER BY bm25(passages), ord"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        with self.lock:
+            return self.db.execute(sql, params).fetchall()
 
 
 def sensitive(body):
@@ -138,6 +251,7 @@ def _snapshot(db, dest):
             db.backup(output)
             validate(output)
         os.replace(temp, dest)
+        _evict_fts(dest)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -578,6 +692,45 @@ class Store:
             SELECT r.*,s.path,s.root,s.deleted FROM revisions r JOIN sources s ON r.source_id=s.id
             ORDER BY r.written DESC,r.rowid DESC""")]
 
+    def invalidate_index(self):
+        self.index = None
+        _evict_fts(self.path)
+
+    def _fts_signature(self):
+        rev_count, max_rowid = self.db.execute(
+            "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM revisions"
+        ).fetchone()
+        return (
+            rev_count,
+            max_rowid,
+            self.get("privacy_library"),
+            self.get("privacy_generation"),
+            tuple(sorted(self.history_sources())),
+        )
+
+    def _fts_index(self):
+        file_key = _file_identity(self.path)
+        sig = self._fts_signature()
+        with _FTS_LOCK:
+            cached = _FTS_CACHE.get(file_key)
+            if cached is not None and cached.signature == sig:
+                _FTS_CACHE.move_to_end(file_key)
+                return cached
+        built = _FtsPassageIndex(self, sig)
+        with _FTS_LOCK:
+            existing = _FTS_CACHE.get(file_key)
+            if existing is not None and existing.signature == sig:
+                _FTS_CACHE.move_to_end(file_key)
+                built.close()
+                return existing
+            if existing is not None:
+                _FTS_CACHE.pop(file_key).close()
+            _FTS_CACHE[file_key] = built
+            while len(_FTS_CACHE) > _FTS_CACHE_MAX:
+                _, evicted = _FTS_CACHE.popitem(last=False)
+                evicted.close()
+            return built
+
     def rebuild(self):
         index = search.SearchIndex()
         self.locations = {}
@@ -611,7 +764,72 @@ class Store:
                         return results
             return results
         if self.index is None:
-            self.rebuild()
+            if len(query) >= 3 and query.startswith('"') and query.endswith('"'):
+                literal = search.fold(query[1:-1])
+                hidden = self.history_sources()
+                results = []
+                for row in self.db.execute("""
+                    SELECT r.*,s.path,s.root,s.deleted FROM revisions r JOIN sources s ON r.source_id=s.id
+                    ORDER BY r.written DESC,r.rowid DESC"""):
+                    if (row["source_id"] in hidden or (ids is not None and row["id"] not in ids)
+                            or (since and row["written"][:10] < since) or (until and row["written"][:10] > until)
+                            or (source and source.casefold() not in row["path"].casefold()
+                                and source.casefold() not in unquote(row["origin"]).casefold())):
+                        continue
+                    if literal not in search.fold(row["body"]):
+                        continue
+                    for offset, passage in passages(row["body"]):
+                        if literal in search.fold(passage):
+                            results.append(dict(row, offset=offset, passage=passage))
+                            if limit and len(results) >= limit:
+                                return results
+                return results
+            query_words, query_concepts = search._query_features(query, True)
+            if not query_words and not query_concepts:
+                return []
+            fts_expr = _fts_query(query_words, query_concepts)
+            if not fts_expr:
+                return []
+            fts = self._fts_index()
+            cap = max(limit * 4, 600) if limit else None
+            raw_candidates = fts.candidates(
+                fts_expr, since=since, until=until, limit=(cap if ids is None and not source else None)
+            )
+            rows = {}
+            scored = []
+            source_cf = source.casefold()
+
+            def fetch_row(rid):
+                if rid not in rows:
+                    r = self.db.execute("""SELECT r.*,s.path,s.root,s.deleted FROM revisions r
+                                            JOIN sources s ON r.source_id=s.id WHERE r.id=?""", (rid,)).fetchone()
+                    rows[rid] = r if (r and (not source_cf or source_cf in r["path"].casefold()
+                                             or source_cf in unquote(r["origin"]).casefold())
+                                      and (not since or r["written"][:10] >= since)
+                                      and (not until or r["written"][:10] <= until)) else None
+                return rows[rid]
+
+            has_concepts = bool(query_concepts)
+            for rid, offset, order, raw in raw_candidates:
+                if ids is not None and rid not in ids:
+                    continue
+                if source_cf and not fetch_row(rid):
+                    continue
+                passage = search._passage_features(raw, has_concepts)
+                relevance = search._score(query_words, query_concepts, passage)
+                if relevance > 0:
+                    scored.append((-relevance, order, rid, offset, raw))
+                    if cap is not None and len(scored) >= cap:
+                        break
+            scored.sort()
+            results = []
+            for _, _, rid, offset, passage in scored:
+                row = fetch_row(rid)
+                if row:
+                    results.append(dict(row, offset=offset, passage=passage))
+                    if limit and len(results) >= limit:
+                        break
+            return results
         if len(query) >= 3 and query.startswith('"') and query.endswith('"'):
             literal = search.fold(query[1:-1])
             keys = (k for k, (_, _, text) in self.locations.items() if literal in search.fold(text))
@@ -727,5 +945,6 @@ def restore(backup, destination, *, local=None):
                     _reconcile_restore(target, local)
                 validate(target.db)
         os.replace(temp, dest)
+        _evict_fts(dest)
     finally:
         temp.unlink(missing_ok=True)

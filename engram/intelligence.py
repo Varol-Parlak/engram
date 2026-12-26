@@ -46,7 +46,7 @@ def _record_validator(library):
 
     catalog = {key: body for key, _, _, body in cards(library)}
 
-    @lru_cache(maxsize=16)
+    @lru_cache(maxsize=256)
     def permitted(key, checksum):
         body = library.store.ai_body(key[2:]) if key.startswith("r:") else catalog.get(key, "")
         return bool(body.strip()) and digest(body) == checksum

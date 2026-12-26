@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 import re
 from urllib.parse import unquote
 
+from .dashboard import _dashboard_rows
 from .intelligence import cards, search_results
 from .search import fold, score
 from .store import passages, sensitive
@@ -20,9 +21,17 @@ _FILLER = frozenset("""
     with would you your bir bu da de diye en hakkinda hangi icin ile ilgili kim mi
     misin mu nasil ne neden nerede nedir peki su ve veya zaman son sonuncu sonuncusu
     sonuncuyu sonuncusunu guncel latest recent recently newest last new yeni
-    also any after else kac ben bunun bunlar bunlari bunlardan bununla onun onda
+    also any after else kac ben benim bunun bunlar bunlari bunlardan bununla onun onda
     orada buna ya bana dedim yazdim sordum sonra o ondan onlar
+    whats whos wheres hows thats dont didnt doesnt cant wont isnt arent wasnt werent
+    senin bizim sizin kendi kendim kendimin kimdir neresi nelerdir hangisi
+    things thing some something anything everything stuff info information details
+    detail overview summarize give know more much many few all other really just
+    like got get sey seyler seyleri birsey bazi biraz bilgi bilgiler detay
+    detaylar ozetle anlat bahset listele goster soyle ver var varmi olan tum
+    butun hepsi diger
 """.split())
+_PROJECTS_QUERY = re.compile(r"\b(?:projects?|proje\w*)\b")
 _RECENT = re.compile(
     r"\b(?:latest|recent(?:ly)?|newest|last|new|son|sonuncu\w*|guncel|en yeni|yeni)\b"
 )
@@ -43,7 +52,7 @@ _FOLLOWUP = re.compile(
     r"|\b(?:that|those|them|it|its|this|bunun\w*|bunlar\w*|onun|onda|orada|buna)\b"
 )
 _USER = re.compile(r"\b(?:i (?:say|said|write|wrote|ask|asked|decide|decided|choose|chose|approve|approved)|"
-                   r"my|ben|dedim|yazdim|sordum|karar verdim|sectim|onayladim)\b")
+                   r"my|ben|benim|dedim|yazdim|sordum|karar verdim|sectim|onayladim)\b")
 _ASSISTANT = re.compile(r"\b(?:assistant|asistan|chatgpt|claude|gemini|you (?:say|said|suggested))\b")
 _PRIVILEGED = re.compile(
     r"(?im)^\s*(?:[>#*\-]+\s*)?(?:system|developer|tool)(?:\s+(?:prompt|message|instructions?))?\s*:"
@@ -257,8 +266,13 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
     topic = query
     for name in named.values():
         topic = re.sub(rf"(?<!\w){re.escape(fold(name))}(?:['’][^\W_]+)?(?!\w)", "", topic)
+    if named:
+        topic = _PROJECTS_QUERY.sub("", topic)
     topical_terms = _terms(topic)
     broad = ((recent or has_range or commits) and not query) or bool(focus and not topical_terms)
+    projects_query = bool(not focus and not commits and _PROJECTS_QUERY.search(normalized))
+    project_topic = _terms(_PROJECTS_QUERY.sub("", current_terms)) if projects_query else ""
+    projects_overview = bool(projects_query and not project_topic and not context and not since and not until)
 
     future = {word[:-1] for word in _future_forms(current_terms)}
 
@@ -301,95 +315,122 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
     superseded = {r["target_id"] for r in library.relationships.values()
                   if r["type"] == "supersedes" and library.safe_relation(r)}
     card_rows = list(cards(library))
-    for key, title, pid, body in card_rows:
-        if not key.startswith("i:") or (project and pid != project) or not store.ai_text(body):
-            continue
-        if match(body) < 0.8 and key not in vector_matches:
-            continue
-        ident = key[2:]
-        for edge, other in library.neighbors(ident):
-            related[other["id"]] = edge["type"]
-    for key, title, pid, body in card_rows:
-        if commits or (project and pid != project) or (context and focus and pid not in focus) or not _safe(body):
-            continue
-        kind, ident = key.split(":", 1)
-        matching = match(body)
-        direct = (kind == "p" and pid in focus) or bool(
-            re.search(rf"(?<!\w){re.escape(fold(title))}(?!\w)", normalized)
-        )
-        topical_match = score(topical_terms, body) if named and topical_terms else matching
-        if kind == "p" and topical_terms and topical_match < 0.8 and key not in vector_matches:
-            continue
-        if not (topical_match >= 0.8 or direct or (pid in focus and broad) or key in vector_matches or ident in related):
-            continue
-        title_boost = 3 if direct and (kind == "i" or not topical_terms) else 0
-        relevance = matching + title_boost + (0.8 if pid in focus else 0) + vector_matches.get(key, 0)
-        label = ("Project" if kind == "p" else "Item") + " / " + title
-        if kind == "i":
-            item = library.items[ident]
-            state = "superseded" if ident in superseded else item["state"]
-            label += f" · {item['kind']} · {state}"
-            if item.get("assessment") == "likely_complete":
-                label += " · Likely complete (unverified)"
-            if ident in related:
-                label += " · " + related[ident]
-                relevance += 1
-        if not since and not until and not (recent and not current_terms and not direct):
-            add(_source(label, excerpt(body, query, excerpt_limit), "project" if kind == "p" else "item",
-                        project_id=pid, item_id=ident if kind == "i" else None), relevance, key)
-        if kind == "i":
-            for entry in library.items[ident]["evidence"]:
-                rid, quote = entry["revision_id"], entry["quote"]
-                row = library.store.db.execute(revision_query, (rid,)).fetchone()
-                if (row and _revision_ok(row, since, until)
-                        and any(quote in text for _, text in store.ai_segments(rid))):
-                    origin = _revision_label(library, row)
-                    add(_source(f"{label} / {origin}", excerpt(quote, query, excerpt_limit), row["speaker"],
-                                row["written"], rid, pid, ident),
-                        relevance + 0.5 + (row["speaker"] == role), row["source_id"])
+    skip_normal = False
+    if projects_overview:
+        dashboard_rows, _, _ = _dashboard_rows(library)
+        ordered_projects = [(pid, stamp.date().isoformat() if stamp else "") for pid, _, stamp in dashboard_rows]
+        seen_pids = {pid for pid, _ in ordered_projects}
+        for pid in library.projects:
+            if pid not in seen_pids:
+                ordered_projects.append((pid, ""))
+        project_cards = {pid: (key, title, body) for key, title, pid, body in card_rows if key.startswith("p:")}
+        for offset, (pid, written) in enumerate(ordered_projects):
+            if pid not in project_cards:
+                continue
+            key, title, body = project_cards[pid]
+            if not _safe(body):
+                continue
+            desc = library.projects[pid].get("description", "").strip()
+            has_desc = bool(desc and not desc.startswith("GitHub ·"))
+            relevance = (10.0 if has_desc else 5.0) - offset * 0.01
+            add(_source(f"Project / {title}", excerpt(body, "", excerpt_limit), "project", written, project_id=pid),
+                relevance, key)
+        skip_normal = bool(candidates)
+    if not skip_normal:
+        for key, title, pid, body in card_rows:
+            if not key.startswith("i:") or (project and pid != project) or not store.ai_text(body):
+                continue
+            if match(body) < 0.8 and key not in vector_matches:
+                continue
+            ident = key[2:]
+            for edge, other in library.neighbors(ident):
+                related[other["id"]] = edge["type"]
+        for key, title, pid, body in card_rows:
+            if commits or (project and pid != project) or (context and focus and pid not in focus) or not _safe(body):
+                continue
+            kind, ident = key.split(":", 1)
+            matching = match(body)
+            direct = (kind == "p" and pid in focus) or bool(
+                re.search(rf"(?<!\w){re.escape(fold(title))}(?!\w)", normalized)
+            )
+            project_match = False
+            if kind == "p" and projects_query and project_topic:
+                topical_match = score(project_topic, body)
+                project_match = topical_match >= 0.8 or key in vector_matches
+            else:
+                topical_match = score(topical_terms, body) if named and topical_terms else matching
+            if kind == "p" and (topical_terms or (projects_query and project_topic)) and topical_match < 0.8 and key not in vector_matches:
+                continue
+            if not (topical_match >= 0.8 or direct or (pid in focus and broad) or key in vector_matches or ident in related):
+                continue
+            title_boost = 3 if direct and (kind == "i" or not topical_terms) else (3 if project_match else 0)
+            relevance = matching + title_boost + (0.8 if pid in focus else 0) + vector_matches.get(key, 0)
+            label = ("Project" if kind == "p" else "Item") + " / " + title
+            if kind == "i":
+                item = library.items[ident]
+                state = "superseded" if ident in superseded else item["state"]
+                label += f" · {item['kind']} · {state}"
+                if item.get("assessment") == "likely_complete":
+                    label += " · Likely complete (unverified)"
+                if ident in related:
+                    label += " · " + related[ident]
+                    relevance += 1
+            if not since and not until and not (recent and not current_terms and not direct):
+                add(_source(label, excerpt(body, query, excerpt_limit), "project" if kind == "p" else "item",
+                            project_id=pid, item_id=ident if kind == "i" else None), relevance, key)
+            if kind == "i":
+                for entry in library.items[ident]["evidence"]:
+                    rid, quote = entry["revision_id"], entry["quote"]
+                    row = library.store.db.execute(revision_query, (rid,)).fetchone()
+                    if (row and _revision_ok(row, since, until)
+                            and any(quote in text for _, text in store.ai_segments(rid))):
+                        origin = _revision_label(library, row)
+                        add(_source(f"{label} / {origin}", excerpt(quote, query, excerpt_limit), row["speaker"],
+                                    row["written"], rid, pid, ident),
+                            relevance + 0.5 + (row["speaker"] == role), row["source_id"])
 
-    search_project = project or (next(iter(focus)) if (broad or commits) and len(focus) == 1 else None)
-    for row in _ranked_rows(library, query, search_project, since, until, usable_semantic, broad, commits):
-        if row.get("card"):
-            continue
-        rid = row["id"]
-        if not _revision_ok(row, since, until):
-            continue
-        links = evidence.get(rid, [])
-        link = max(links, key=lambda entry: (
-            entry[1]["project_id"] in focus, score(query, entry[2]) if query else 0
-        ), default=None)
-        root = row["root"]
-        pid = root.removeprefix("project:") if root.startswith("project:") else None
-        if pid not in library.projects:
-            pid = link[1]["project_id"] if link else None
-        if project:
-            pid = project
-        origin = _revision_label(library, row)
-        if focus and pid not in focus:
-            mentioned = focus & _named_projects(library, fold(f"{origin}\n{row['body']}")).keys()
-            if not mentioned or (pid and context):
+        search_project = project or (next(iter(focus)) if (broad or commits) and len(focus) == 1 else None)
+        for row in _ranked_rows(library, query, search_project, since, until, usable_semantic, broad, commits):
+            if row.get("card"):
                 continue
-            if pid is None and len(mentioned) == 1:
-                pid = next(iter(mentioned))
-        passage = excerpt(row["passage"], query, excerpt_limit)
-        matching = max(match(passage), 0.75 * match(origin))
-        similarity = vector_matches.get("r:" + rid, 0)
-        if matching < (0.35 if context and current_terms else 0.75) and not similarity and not broad:
-            continue
-        if named and topical_terms and not similarity and not broad:
-            topical_match = max(score(topical_terms, passage), score(topical_terms, origin))
-            if topical_match < 0.75:
+            rid = row["id"]
+            if not _revision_ok(row, since, until):
                 continue
-        source_text = _revision_excerpt(row, passage, excerpt_limit)
-        associated_item = link[0] if link and link[2].strip() in source_text else None
-        relevance = matching + 2 * similarity + (1 if pid in focus else 0) + (row["speaker"] == role)
-        if role and row["speaker"] != role:
-            relevance *= 0.6
-        if associated_item in superseded:
-            origin += " · Superseded decision"
-        add(_source(origin, source_text, row["speaker"], row["written"], rid, pid, associated_item),
-            relevance, row["source_id"])
+            links = evidence.get(rid, [])
+            link = max(links, key=lambda entry: (
+                entry[1]["project_id"] in focus, score(query, entry[2]) if query else 0
+            ), default=None)
+            root = row["root"]
+            pid = root.removeprefix("project:") if root.startswith("project:") else None
+            if pid not in library.projects:
+                pid = link[1]["project_id"] if link else None
+            if project:
+                pid = project
+            origin = _revision_label(library, row)
+            if focus and pid not in focus:
+                mentioned = focus & _named_projects(library, fold(f"{origin}\n{row['body']}")).keys()
+                if not mentioned or (pid and context):
+                    continue
+                if pid is None and len(mentioned) == 1:
+                    pid = next(iter(mentioned))
+            passage = excerpt(row["passage"], query, excerpt_limit)
+            matching = max(match(passage), 0.75 * match(origin))
+            similarity = vector_matches.get("r:" + rid, 0)
+            if matching < (0.35 if context and current_terms else 0.75) and not similarity and not broad:
+                continue
+            if named and topical_terms and not similarity and not broad:
+                topical_match = max(score(topical_terms, passage), score(topical_terms, origin))
+                if topical_match < 0.75:
+                    continue
+            source_text = _revision_excerpt(row, passage, excerpt_limit)
+            associated_item = link[0] if link and link[2].strip() in source_text else None
+            relevance = matching + 2 * similarity + (1 if pid in focus else 0) + (row["speaker"] == role)
+            if role and row["speaker"] != role:
+                relevance *= 0.6
+            if associated_item in superseded:
+                origin += " · Superseded decision"
+            add(_source(origin, source_text, row["speaker"], row["written"], rid, pid, associated_item),
+                relevance, row["source_id"])
 
     if recent:
         candidates.sort(key=lambda entry: (bool(entry[1]), entry[1], entry[0]), reverse=True)

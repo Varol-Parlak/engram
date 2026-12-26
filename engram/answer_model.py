@@ -23,6 +23,8 @@ When asked about a condition, give the matching conditional plan.
 Respect speaker, tense and uncertainty. Distinguish suggestions from decisions.
 An assistant's idea is not the user's choice. Keep reported speech attributed.
 Use only the exact subject. Exclude related cases and other times.
+Never treat a user's past question or request as a fact about their projects or choices.
+Address the user directly as 'you'/'your' (never 'the user').
 
 Return JSON claims with numeric source ID, verbatim quote and brief text without citation markers.
 If no passage gives the requested fact, return {"claims": []}.
@@ -35,7 +37,7 @@ def _language_hint(question):
     """End with one language instruction when the question has a clear cue."""
     question = re.split(r"(?<=[.!?])\s+|\n+", question.strip())[-1]
     words = fold(question)
-    if re.search(r"\b(what|why|how|when|where|which|who|did|was|were|show|tell|summarize|the)\b", words):
+    if re.search(r"\b(what|whats|why|how|hows|when|where|wheres|which|who|whos|did|was|were|show|tell|summarize|the|my)\b", words):
         return "Write every claim's text in English. Keep quotes in the original language."
     if (re.search(r"\b(ne|neler|neyi|neydi|hangi(si(ydi)?)?|neden|nasil|nerede(ydi)?|kim|kac|peki|son|karar|mi|mu)\b",
                   words)
@@ -148,11 +150,11 @@ If the sources together cannot answer the question return {"claims":[]}.
                if "Türkçe" in language else
                {"quote": "Kapının rengi yeşil.", "value": "yeşil", "text": "The door color is {value}."})
     return _SYSTEM + """
-In quote copy a full sentence supporting the answer. Copy the exact answer span
-from quote into value. In text use the literal {value} placeholder. Never
-translate the value. Preserve speaker, tense and relationship. Address the user
-as you. Give only the answer, without preamble.
-Example: """ + _content(dict(source=4, **example)) + "\n" + language
+In quote copy a full sentence supporting the answer. Copy a short exact answer span
+or name (1-5 words) from quote into value. Put the literal {value} placeholder in text.
+Never translate value. Preserve speaker, tense and relationship. Address the user
+directly as you/your (never 'the user'). Give only the answer, without preamble.
+Format example only (never copy its topic): """ + _content(dict(source=4, **example)) + "\n" + language
 
 
 def prepare(question, history, settings):
@@ -237,7 +239,7 @@ def answer(question, sources, history, settings=model_settings.DEFAULT, *, plan=
             value = claim["value"]
             if (not isinstance(value, str) or not value.strip() or not isinstance(quote, str)
                     or value not in quote or not isinstance(text, str)
-                    or ("{value}" not in text and value not in text)):
+                    or ("{value}" not in text and value.casefold() not in text.casefold())):
                 continue
             text = text.replace("{value}", value)
         if (not isinstance(text, str) or not text.strip() or len(text) > 500

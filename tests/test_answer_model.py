@@ -40,6 +40,12 @@ class AnswerModelTests(unittest.TestCase):
         with patch.object(local_model, "_post", return_value=chat_response(*invalid, claim)):
             self.assertEqual(answer_model.answer("Nerede buluşacağız?", [source(quote)], []),
                              [dict(source=1, text="Buluşma yeri River Inn.", quote=quote)])
+        web_quote = "Web project with assets."
+        web_claim = dict(source=1, text="100reasons is a web project with assets.",
+                         value="Web project", quote=web_quote)
+        with patch.object(local_model, "_post", return_value=chat_response(web_claim)):
+            self.assertEqual(answer_model.answer("What is 100reasons?", [source(web_quote)], []),
+                             [dict(source=1, text=web_claim["text"], quote=web_quote)])
 
     def test_thinking_exhaustion_retries_once_without_exposing_partial_claims(self):
         claim = dict(source=1, text="The route ends at the pier.", quote="the pier")
@@ -83,6 +89,7 @@ class AnswerModelTests(unittest.TestCase):
 
     def test_prompt_language_uses_the_current_question(self):
         self.assertIn("English", answer_model._language_hint("Which roof material was chosen for Çağrı?"))
+        self.assertIn("English", answer_model._language_hint("whats my name"))
         self.assertIn("Türkçe", answer_model._language_hint("Cedar icin hangi malzemeyi sectim?"))
         self.assertIn("Türkçe", answer_model._language_hint("Ana renk hangisiydi?"))
 

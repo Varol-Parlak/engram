@@ -107,3 +107,47 @@ class StoreTests(unittest.TestCase):
         row, = self.store.revisions()
         self.assertEqual(row["root"], str(self.root))
         self.assertEqual(row["deleted"], 1)
+
+    def test_fts_reader_handles_turkish_concepts_filters_and_invalidation(self):
+        from contextlib import closing
+        from engram.library import Library
+        from engram.purge import purge
+
+        s = self.store
+        tr_id = s.capture(
+            "turkish.md",
+            "Nimbos’a bir fikir ekledim.\nOyunlarımızda altyazı var.\nAltyazıları güncelledim.\nBir de • Türkçe",
+            written="2025-05-01",
+        )
+        en_id = s.capture("repos.md", "Active repositories need regular backup.", written="2025-06-01")
+        s.capture("noise.md", "\n".join(["backup backup backup"] * 650), written="2025-07-01")
+
+        with closing(Store.reader(s.path)) as reader:
+            self.assertIsNone(reader.index)
+            self.assertEqual([r["id"] for r in reader.find("Nimbos")], [tr_id])
+            self.assertEqual(len(reader.find("oyun")), 1)
+            self.assertEqual(len(reader.find("altyazi")), 2)
+            self.assertEqual([r["id"] for r in reader.find("kod deposu")], [en_id])
+            self.assertIn(en_id, [r["id"] for r in reader.find("yedek", source="repos.")])
+            self.assertEqual([r["id"] for r in reader.find("yedek", ids={en_id})], [en_id])
+            self.assertEqual(
+                [r["id"] for r in reader.find("yedek", since="2025-05-15", until="2025-06-15")],
+                [en_id],
+            )
+            hit, = reader.find('"bir de • turkce"')
+            self.assertEqual(hit["passage"], "Bir de • Türkçe")
+            self.assertIsNone(reader.index)
+
+        added = s.capture("fresh.md", "Yeni yedekleme stratejisi.", written="2025-08-01")
+        with closing(Store.reader(s.path)) as reader:
+            self.assertIn(added, [r["id"] for r in reader.find("backup", since="2025-07-15")])
+
+        added_sid = next(r["source_id"] for r in s.revisions() if r["id"] == added)
+        s.set("chat-history:" + added_sid, True)
+        with closing(Store.reader(s.path)) as reader:
+            self.assertNotIn(added, [r["id"] for r in reader.find("backup", since="2025-07-15")])
+
+        s.set("chat-history:" + added_sid, False)
+        purge(Library(s), added_sid, self.root / "Views")
+        with closing(Store.reader(s.path)) as reader:
+            self.assertNotIn(added, [r["id"] for r in reader.find("yedekleme")])

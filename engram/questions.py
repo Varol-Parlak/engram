@@ -41,6 +41,23 @@ def result(error="", sources=None, claims=None, generation_model=None):
     return data
 
 
+def _merge_semantic(primary, secondary):
+    """Interleave original and translated hits so neither language crowds out the other."""
+    best = {}
+    for key, offset, similarity in (*primary, *secondary):
+        best[key, offset] = max(best.get((key, offset), -1), similarity)
+    merged = []
+    seen = set()
+    for index in range(max(len(primary), len(secondary))):
+        for rows in (primary, secondary):
+            if index < len(rows):
+                ident = rows[index][0], rows[index][1]
+                if ident not in seen:
+                    seen.add(ident)
+                    merged.append((ident[0], ident[1], best[ident]))
+    return merged
+
+
 def _semantic_hits(path, question, followups, settings, cancelled, store):
     # Nomic has a shorter context than the chat model. Keep the latest request
     # and its topic in the search query without clipping the actual question.
@@ -60,11 +77,7 @@ def _semantic_hits(path, question, followups, settings, cancelled, store):
         translated = answer_model.translated_query(question, settings)
         if translated and translated != question and store.ai_text(translated) and not (cancelled and cancelled.is_set()):
             other = intelligence.lookup(path, translated, store.path, epoch)
-            best = {}
-            for key, offset, similarity in hits + other:
-                best[key, offset] = max(best.get((key, offset), -1), similarity)
-            return sorted(((key, offset, value) for (key, offset), value in best.items()),
-                          key=lambda hit: hit[2], reverse=True)
+            return _merge_semantic(hits, other)
     except (sqlite3.Error, ModelError, OSError):
         pass
     return hits

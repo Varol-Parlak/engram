@@ -128,4 +128,4 @@ def set_history_sources(store, changed, *, hide, exchange=False):
                     SELECT id FROM revisions WHERE source_id=? ORDER BY rowid DESC LIMIT 1)""",
                            ((sid,) for sid in changed))
         store.invalidate_ai()
-    store.index = None
+    store.invalidate_index()

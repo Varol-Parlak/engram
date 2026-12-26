@@ -133,6 +133,18 @@ class QuestionTests(unittest.TestCase):
         self.assertEqual([s["revision_id"] for s in result["sources"]], [correct])
         self.assertEqual(answer.call_args.args[0], question)
 
+    def test_merge_semantic_interleaves_languages_and_keeps_max_score(self):
+        from engram.questions import _merge_semantic
+
+        primary = [("r:noise0", 0, 0.65), ("r:english_match", 0, 0.58), ("r:dup", 0, 0.55)]
+        secondary = [("r:tr_" + str(i), 0, 0.90 - i * 0.01) for i in range(30)]
+        secondary[0] = ("r:dup", 0, 0.92)
+        merged = _merge_semantic(primary, secondary)
+        top_keys = [key for key, _, _ in merged[:6]]
+        self.assertEqual(top_keys, ["r:noise0", "r:dup", "r:english_match", "r:tr_1", "r:tr_2", "r:tr_3"])
+        self.assertEqual(merged[1][2], 0.92)
+        self.assertEqual(sum(1 for key, _, _ in merged if key == "r:dup"), 1)
+
     def test_translation_failure_does_not_discard_original_hits(self):
         self.path.with_name("vectors.sqlite3").touch()
         with patch("engram.questions.intelligence.lookup", return_value=[("r:" + self.rid, 0, .64)]), patch(

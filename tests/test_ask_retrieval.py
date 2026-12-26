@@ -151,6 +151,24 @@ class AskRetrievalTests(unittest.TestCase):
         rid = self.save("other", "The picnic starts at noon.")
         self.assertEqual(retrieve(self.library, "When is launch?", semantic=[(f"r:{rid}", 0, 0.45)]), [])
 
+    def test_project_overview_and_scoped_project_queries(self):
+        self.save("chat1", "Give me some coding projects and things I should try.")
+        self.save("chat2", "Indoor lighting notes for some projects.")
+        cedar_note = self.save("note", "Offline compass works nicely.", project=self.cedar)
+
+        for question in ("tell me things about some of my projects", "projelerim hakkında bilgi ver"):
+            rows = retrieve(self.library, question)
+            self.assertEqual({r["project_id"] for r in rows}, {self.cedar, self.beacon})
+            self.assertTrue(all(r["speaker"] == "project" for r in rows))
+
+        scoped = retrieve(self.library, "tell me about my Cedar project")
+        self.assertIn(cedar_note, [r["revision_id"] for r in scoped])
+        self.assertTrue(any(r["speaker"] == "project" and r["project_id"] == self.cedar for r in scoped))
+
+        filtered = retrieve(self.library, "tell me about my indoor projects")
+        self.assertEqual(filtered[0]["speaker"], "project")
+        self.assertEqual(filtered[0]["project_id"], self.beacon)
+
 
 if __name__ == "__main__":
     unittest.main()
