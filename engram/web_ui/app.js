@@ -876,7 +876,7 @@
     list.innerHTML = c.list.length ? c.list.map((g) => `
       <button type="button" class="list-row list-row-col ${g.key === c.selectedKey ? "selected" : ""}" data-ckey="${esc(g.key)}">
         <div class="row-title">${esc(g.title)}</div>
-        <div class="row-meta">${esc(g.provider)} · ${esc(g.summary)}</div>
+        <div class="row-meta">${esc(g.provider)} · ${esc(g.summary)}${g.history_only ? " · History only" : ""}</div>
       </button>
     `).join("") : `
       <div class="empty">
@@ -902,7 +902,21 @@
         <div class="row-title" style="font-size:15px;font-family:var(--font-display)">${esc(group.title)}</div>
         <div class="row-meta">${esc(group.provider)} · ${esc(group.summary)}</div>
       </div>
+      <button type="button" class="btn btn-sm" id="conv-history">${group.history_only ? "Include in search" : "Keep in history only"}</button>
     `;
+    $("#conv-history").onclick = async () => {
+      const hide = !group.history_only;
+      if (!await confirmModal(hide ? "Keep only in Conversations?" : "Include this chat in search?",
+          hide ? "This entire conversation will stay readable here. It will be excluded from Search, Ask, memories and AI indexing."
+               : "Engram can use this chat in Search and Ask. Existing privacy exclusions still apply.",
+          hide ? "History only" : "Include")) return;
+      try {
+        await api("/api/conversations/history", { method: "POST", body: { key: group.key, enabled: hide } });
+        await refreshChrome();
+        if (state.view === "conversations" && !state.conv.list.length) await loadConversations();
+        toast(hide ? "Kept in chat history only." : "Chat included in search.");
+      } catch (e) { toast(e.message, true); }
+    };
     body.innerHTML = group.turns.map((t, i) => `
       <article class="turn-block" id="turn-${i}">
         <div class="turn-head">
@@ -2065,6 +2079,14 @@
     openModal({
       title: "Automation",
       bodyHtml: `
+        <h3 class="section-label">Imported chats</h3>
+        <label class="check-row"><input id="au-index-only" type="checkbox" ${data.index_chats_only ? "checked" : ""}>
+          <strong>Use chats for Search and Ask only</strong></label>
+        <p class="muted" style="margin:6px 0 12px">Skip memory suggestions for imported chats. Your notes are handled separately.</p>
+        <label class="check-row"><input id="au-filter" type="checkbox" ${data.filter_one_offs ? "checked" : ""}>
+          <strong>Keep one-off questions in history only</strong></label>
+        <p class="muted" style="margin:6px 0 16px">Exclude short, standalone questions and replies from Search, Ask and memories. Change individual chats in Conversations. Turning this off stops future filtering. ${data.history_messages} messages are history only.</p>
+        <h3 class="section-label">Memory suggestions</h3>
         <label class="check-row"><input id="au-organize" type="checkbox" ${data.organizing ? "checked" : ""}>
           <strong>Auto-organize existing and new suggestions</strong></label>
         <p class="muted" style="margin:10px 0 16px;line-height:1.6">Save clear memories with their sources and combine matching evidence. Project matches need a name or alias in the passage. Conflicts and changes to existing memories stay in Review. Undo changes in Activity.</p>
@@ -2088,7 +2110,8 @@
           const save = $("#au-save", c);
           save.disabled = true;
           try {
-            const choices = { organize: organize.checked };
+            const choices = { organize: organize.checked, index_chats_only: $("#au-index-only", c).checked,
+              filter_one_offs: $("#au-filter", c).checked };
             if (!organize.checked) c.querySelectorAll("[data-auto]").forEach((el) => { choices[el.dataset.auto] = el.checked; });
             const result = await api("/api/automation", { method: "POST", body: { choices } });
             closeModal();
@@ -2264,6 +2287,7 @@
       // Opening Conversations automatically would send every transcript back
       // to the browser immediately after streaming a large import.
       const any = res.added || res.duplicates;
+      const browse = any && !state.meta.index_chats_only;
       if (any) await navigate("search");
       openModal({
         title: !any ? "No messages imported" : res.failures || res.skipped ? "Partial import" : "Import report",
@@ -2272,12 +2296,12 @@
           ${res.format === "gemini" && res.skipped ? "<p>Gemini activity also includes events such as feedback and Canvas updates. Engram skips entries without a recognized prompt or reply.</p>" : ""}
           ${any ? `<p class="muted">${esc(res.earliest || "Unknown date")} to ${esc(res.latest || "Unknown date")} · ${res.uncertain} uncertain dates</p>` : ""}
           ${res.error ? `<p>${esc(res.error)}</p>` : res.failures ? '<p>Check the export format and size limits in the README. You can retry the same export without duplicating saved messages.</p>' : ""}
-          ${any ? '<p>Open Conversations to browse saved text. Large histories may take time to load.</p>' : ""}`,
-        footHtml: `${any ? '<button type="button" class="btn" id="import-browse">View conversations</button>' : ""}
+          ${browse ? '<p>Open Conversations to browse saved text. Large histories may take time to load.</p>' : any ? '<p>Eligible messages will be indexed for Search and Ask. No review required.</p>' : ""}`,
+        footHtml: `${browse ? '<button type="button" class="btn" id="import-browse">View conversations</button>' : ""}
           <button type="button" class="btn btn-primary" id="import-done">Done</button>`,
         onMount: (c) => {
           $("#import-done", c).onclick = closeModal;
-          if (any) $("#import-browse", c).onclick = () => { closeModal(); navigate("conversations"); };
+          if (browse) $("#import-browse", c).onclick = () => { closeModal(); navigate("conversations"); };
         },
       });
       refreshChrome();

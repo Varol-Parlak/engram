@@ -290,10 +290,17 @@ class Store:
         return self.db.execute("SELECT start,end FROM privacy_permissions WHERE revision_id=?",
                                (revision_id,)).fetchall()
 
+    def history_sources(self, *, enabled=True):
+        return {row[0].removeprefix("chat-history:") for row in self.db.execute(
+            "SELECT key FROM settings WHERE key GLOB 'chat-history:*' AND value=?",
+            ("true" if enabled else "false",))}
+
     def _ai_source(self, revision_id):
         if not self.ai_available():
             return None
-        row = self.db.execute("SELECT body,warning FROM revisions WHERE id=?", (revision_id,)).fetchone()
+        row = self.db.execute("""SELECT body,warning FROM revisions r WHERE id=?
+            AND NOT EXISTS (SELECT 1 FROM settings WHERE key='chat-history:' || r.source_id AND value='true')
+        """, (revision_id,)).fetchone()
         return row[0] if row and not row[1] and not sensitive(row[0]) else None
 
     def ai_span(self, revision_id, start=0, end=None):
@@ -571,7 +578,10 @@ class Store:
     def rebuild(self):
         index = search.SearchIndex()
         self.locations = {}
+        hidden = self.history_sources()
         for row in self.revisions():
+            if row["source_id"] in hidden:
+                continue
             for offset, text in passages(row["body"]):
                 key = f"{row['id']}:{offset}"
                 index.add(key, text)
@@ -583,10 +593,11 @@ class Store:
         if not query:
             # Browsing recent activity should not tokenize an entire imported archive.
             results = []
+            hidden = self.history_sources()
             for row in self.db.execute("""
                 SELECT r.*,s.path,s.root,s.deleted FROM revisions r JOIN sources s ON r.source_id=s.id
                 ORDER BY r.written DESC,r.rowid DESC"""):
-                if (ids is not None and row["id"] not in ids
+                if (row["source_id"] in hidden or ids is not None and row["id"] not in ids
                         or since and row["written"][:10] < since or until and row["written"][:10] > until
                         or source and source.casefold() not in row["path"].casefold()
                         and source.casefold() not in unquote(row["origin"]).casefold()):
@@ -648,6 +659,8 @@ def _reconcile_restore(target, local):
     if local:
         target.db.executemany("INSERT OR IGNORE INTO ignored VALUES (?,?)",
                               local.db.execute("SELECT * FROM ignored"))
+        target.db.executemany("INSERT OR REPLACE INTO settings VALUES (?,?)", local.db.execute(
+            "SELECT key,value FROM settings WHERE key GLOB 'chat-history:*' AND value='true'"))
         if _version(local.db) >= 3:
             target.db.executemany("""INSERT INTO privacy_spans VALUES (?,?,?,?,?,?,?,?)
                 ON CONFLICT(revision_id,start,end,fingerprint) DO UPDATE

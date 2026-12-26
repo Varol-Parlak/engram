@@ -184,11 +184,15 @@ class WorkQueue:
         selected, samples, counts = [], [], Counter()
         sampler = Random(0)
         source = source.strip().casefold()
+        index_only = self.store.get("index_chats_only", False)
         for rid, origin, path, root, speaker, state in rows:
             if (project_ids is not None and rid not in project_ids) or (source and not any(
                     source in value.casefold() for value in (origin, path, root))):
                 continue
             counts["matched"] += 1
+            if index_only and origin.startswith(("chatgpt://", "gemini://", "claude://", "messages://")):
+                counts["excluded"] += 1
+                continue
             if state and state != "cancelled":
                 counts["existing"] += 1
                 continue

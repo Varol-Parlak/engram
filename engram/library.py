@@ -43,8 +43,18 @@ class Library:
         for event in self.events:
             if event["seq"] not in self.disabled:
                 self._apply(event["data"])
-        if (self.store.ai_available()
-                and self.store.db.execute("SELECT 1 FROM privacy_spans LIMIT 1").fetchone()):
+        if self.store.get("index_chats_only", False):
+            # Preserve past review decisions and source events. Park pending imports
+            # so a later opt-in can restore them without running the model again.
+            self.proposals = {key: p for key, p in self.proposals.items()
+                              if not self.store.db.execute("""
+                SELECT 1 FROM revisions r WHERE r.id=? AND (origin GLOB 'gemini://*'
+                OR origin GLOB 'chatgpt://conversation/*' OR origin GLOB 'claude://conversation/*'
+                OR origin GLOB 'messages://conversation/*') AND NOT EXISTS (
+                    SELECT 1 FROM ai_jobs WHERE revision_id=r.id AND manual=1)
+            """, (p["revision_id"],)).fetchone()}
+        if (self.store.ai_available() and (self.store.history_sources()
+                or self.store.db.execute("SELECT 1 FROM privacy_spans LIMIT 1").fetchone())):
             self._project_eligible()
         self._refresh_assessments()
 

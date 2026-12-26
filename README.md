@@ -85,6 +85,10 @@ Opening a v1 or v2 library creates a verified `*.pre-v3-*.db` backup before upgr
 
 ## Optional automation
 
+In **Status → Automation**, choose **Use chats for Search and Ask only** to stop automatic memory extraction from imported chats. Existing chat suggestions leave Review and pending extraction jobs stop. Turning the switch off restores those suggestions and resumes unfinished work. Saved memories and individual **Suggest** requests are separate. The original text stays local for retrieval and citations.
+
+**Keep one-off questions in history only** checks existing and newly imported chats for short, standalone English and Turkish questions, such as “How do I make pasta?” It uses wording and project names as clues, so it can miss a question or hide a useful exchange. Both sides stay in **Conversations** and are excluded from Search, Ask, embeddings and memory suggestions. Use **Include in search** or **Keep in history only** on a conversation to override its setting. Explicit choices persist across reimports. Turning off the filter stops new automatic selections. Original text remains in backups and exports.
+
 Choose **Status → Automation → Auto-organize** to process existing and future background suggestions. The setting starts off in new libraries and resets after restore. Search and indexing work independently of review.
 
 Engram checks quoted evidence and attribution before saving a new memory or attaching matching evidence. It only uses a suggested project when its name or alias appears unambiguously in the passage. Otherwise the memory goes to **Projects → Unfiled**. Assistant reports keep their attribution. The classifier can still make mistakes. Use **Review → Activity** to inspect and undo automatic filing.

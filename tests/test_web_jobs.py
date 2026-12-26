@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 from urllib.request import Request, urlopen
 
-from engram import local_model, model_settings, preferences
+from engram import ask_retrieval, local_model, model_settings, preferences
 from engram.store import Store
 from engram.web_server import EngramService, EngramWebServer
 
@@ -458,6 +458,78 @@ class WebJobsTests(unittest.TestCase):
         self.assertIn("background pass", self.chat.call_args.args[1])
         app.save_automation({"organize": False})
         self.assertFalse(app.get_state()["organizing"])
+
+    def test_history_only_excludes_both_turns_from_vectors_ask_search_and_memory(self):
+        app = self.app
+        source = self.home.parent / "history.json"
+        source.write_text(json.dumps([dict(id="dinner", messages=[
+            dict(role="user", content="How do I make pasta?"),
+            dict(role="assistant", content="Use boiling water and semolina.")]),
+            dict(id="work", messages=[dict(role="user", content="I prefer offline backups.")])]))
+        app.import_chat(str(source))
+        self.drain()
+        self.assertTrue(app.search("semolina")["results"])
+        self.assertIn("3/3 passages", app.get_state()["ai_status"])
+        before = app.get_state()["privacy_revision"]
+        app.save_automation(dict(organize=True, index_chats_only=True, filter_one_offs=True))
+        self.assertGreater(app.get_state()["privacy_revision"], before)
+        self.drain()
+        self.assertIn("1/1 passages", app.get_state()["ai_status"])
+        self.assertFalse(app.search("semolina")["results"])
+        self.assertFalse(app.search('"pasta"')["results"])
+        self.assertTrue(app.search("backups")["results"])
+        chat, = app.get_conversations("pasta")["conversations"]
+        self.assertTrue(chat["history_only"])
+        self.assertEqual(len(chat["turns"]), 2)
+        hits = [("r:" + turn["id"], 0, 1) for turn in chat["turns"]]
+        self.assertFalse(app._run(lambda: ask_retrieval.retrieve(app.library, "semolina pasta", semantic=hits)))
+        for turn in chat["turns"]:
+            with self.assertRaises(ValueError):
+                app.suggest_revision(turn["id"])
+        app.set_chat_history(chat["key"], False)
+        app.import_chat(str(source))
+        self.drain()
+        self.assertTrue(app.search("semolina")["results"])
+        self.assertIn("3/3 passages", app.get_state()["ai_status"])
+        self.assertFalse(app.get_conversations("pasta")["conversations"][0]["history_only"])
+
+    def test_index_only_parks_chat_proposals_and_future_jobs_but_files_notes(self):
+        app = self.app
+        app.save_project("Cedar")
+        path = self.home.parent / "chat.json"
+        path.write_text(json.dumps([dict(id="first", messages=[dict(role="user", content=PROMPT)])]))
+        self.chat.side_effect = suggestion
+        app.import_chat(str(path))
+        self.drain()
+        self.assertEqual(app.get_state()["review_count"], 1)
+        self.chat.reset_mock()
+        app.save_automation(dict(organize=True, index_chats_only=True, filter_one_offs=True))
+        self.assertEqual(app.get_state()["review_count"], 0)
+        self.assertFalse(app.get_projects()["all_items"])
+        path.write_text(json.dumps([
+            dict(id="food", messages=[dict(role="user", content="Makarna nasıl yapılır?"),
+                                      dict(role="assistant", content="Tencerede su kaynatın.")]),
+            dict(id="later", messages=[dict(role="user", content="How do I configure Cedar?")]),
+            dict(id="multiple", messages=[dict(role="user", content="How to make soup?"),
+                                          dict(role="user", content="I prefer lentils.")])]))
+        app.import_chat(str(path))
+        self.drain()
+        self.chat.assert_not_called()
+        self.assertEqual(app.get_automation()["history_messages"], 2)
+        self.assertFalse(app.search("Tencerede")["results"])
+        self.assertTrue(app.search("configure")["results"])
+        self.assertTrue(app.search("soup")["results"])
+        app._run(lambda: app.store.capture("work.md", PROMPT, root="notes"))
+        app._run(lambda: app.jobs.invalidate(capture=True))
+        self.drain()
+        self.assertEqual(self.chat.call_count, 1)
+        self.assertEqual(len(app.get_projects()["all_items"]), 1)
+        self.assertEqual(app.get_state()["review_count"], 0)
+        app.close()
+        with closing(EngramService(self.home, background=False)) as reopened:
+            self.assertEqual(reopened.get_state()["review_count"], 0)
+            self.assertEqual(reopened.get_status()["ai_waiting"], 0)
+            self.assertEqual(reopened.get_automation()["history_messages"], 2)
 
     def test_organizer_handles_history_but_respects_manual_review(self):
         app = self.app

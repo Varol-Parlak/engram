@@ -138,6 +138,8 @@
     await click("#st-model");
     await click("#modal-close");
     await click("#st-automation");
+    await click("#au-index-only");
+    await click("#au-filter");
     await click("#au-organize");
     await click("#au-save");
     await wait(() => !one("#au-save")?.getClientRects().length, "save automation");
@@ -147,7 +149,8 @@
     key("8");
     await click("#st-automation");
     await visible("#au-organize");
-    if (!one("#au-organize").checked) throw Error("Organizer setting was lost");
+    if (!one("#au-organize").checked || !one("#au-index-only").checked || !one("#au-filter").checked)
+      throw Error("Organizer setting was lost");
     await click("#modal-close");
     key("l");
     await visible("#search-input");

@@ -16,6 +16,7 @@ import time
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import (
+    chat_history,
     intelligence,
     local_model,
     memory,
@@ -139,6 +140,9 @@ class EngramService:
             self.queue = WorkQueue(self.store)
             self.queue.recover()
             self.jobs = LocalJobs(self)
+            # A previous session may have stopped partway through a batched import.
+            if self.store.get("index_chats_only") or self.store.get("filter_one_offs"):
+                self._sync_chats()
             return self.store.path
 
         self.db_path = self._run(_init_db)
@@ -186,7 +190,7 @@ class EngramService:
         self._views_sync()
 
     @contextmanager
-    def _privacy_edit(self):
+    def _privacy_edit(self, *, only_if_changed=False):
         # A purge or exclusion can commit before vector or Markdown cleanup
         # fails. Publish the change even on error, but leave rejected edits alone.
         before = self.store.ai_epoch()
@@ -195,7 +199,7 @@ class EngramService:
             yield
             completed = True
         finally:
-            if completed or self.store.ai_epoch() != before:
+            if (completed and not only_if_changed) or self.store.ai_epoch() != before:
                 self.privacy_revision += 1
                 self.ask_cancel.set()
                 self._history_preview = None
@@ -362,6 +366,7 @@ class EngramService:
                 view_conflicts=self.view_conflicts,
                 review_count=self._review_count(),
                 organizing=policy.organizing(self.library),
+                index_chats_only=self.store.get("index_chats_only", False),
                 generation_status=self.jobs.generation.state if self.local_ai else "Local AI disabled",
                 ai_status=self.ai_status,
                 index_progress=self.index_progress,
@@ -588,9 +593,33 @@ class EngramService:
         return {"ok": True}
 
     # --- Conversations & Threads ---
+    def _sync_chats(self, *, key=None, enabled=None):
+        if enabled is None:
+            enabled = self.store.get("filter_one_offs", False)
+        changed = 0
+        with self._privacy_edit(only_if_changed=True):
+            if enabled or key is not None or self.store.history_sources():
+                changed = chat_history.apply_history(self.store, self.library.projects, key=key, enabled=enabled)
+            chat_history.sync_chat_jobs(self.store)
+            if changed:
+                intelligence.prune_excluded(self.store)
+        return changed
+
+    def set_chat_history(self, key, enabled):
+        if not isinstance(key, str) or type(enabled) is not bool:
+            raise ValueError("Select a chat and its history setting.")
+
+        def change():
+            if self.importing:
+                raise ValueError("Wait for the import to finish.")
+            self._sync_chats(key=key, enabled=enabled)
+            return dict(ok=True)
+        return self._run(change)
+
     def get_conversations(self, query="", provider=ALL_PROVIDERS):
         def _build():
             groups = _catalog(self.store)
+            hidden = self.store.history_sources()
             terms = query.casefold().split()
             items = []
             for key, group in groups.items():
@@ -618,6 +647,7 @@ class EngramService:
                     title=group.title if len(group.title) < 160 else group.title[:159] + "…",
                     summary=summary,
                     activity=group.activity,
+                    history_only=all(row["source_id"] in hidden for _, row in group.turns),
                     turns=turns,
                 ))
             return dict(providers=[ALL_PROVIDERS, *PROVIDERS], conversations=items)
@@ -1481,7 +1511,10 @@ class EngramService:
 
     def get_automation(self):
         def _build():
-            return dict(organizing=policy.organizing(self.library), actions=[
+            return dict(organizing=policy.organizing(self.library),
+                        index_chats_only=self.store.get("index_chats_only", False),
+                        filter_one_offs=self.store.get("filter_one_offs", False),
+                        history_messages=len(self.store.history_sources()), actions=[
                 dict(key=action, label=label, **policy.stats(self.library, action))
                 for action, label in policy.ACTIONS.items()
             ])
@@ -1490,8 +1523,18 @@ class EngramService:
 
     def save_automation(self, choices: dict):
         def _do():
-            if "organize" in choices and type(choices["organize"]) is not bool:
-                raise ValueError("Choose whether to organize automatically.")
+            if self.importing:
+                raise ValueError("Wait for the import to finish.")
+            if not isinstance(choices, dict) or any(type(value) is not bool for value in choices.values()):
+                raise ValueError("Choose valid automation settings.")
+            options = {k: choices[k] for k in ("index_chats_only", "filter_one_offs")
+                       if k in choices and choices[k] != self.store.get(k, False)}
+            if options:
+                self.jobs.invalidate()
+                for key, value in options.items():
+                    self.store.set(key, value)
+                self._sync_chats()
+                self.library.rebuild()
             for action in policy.ACTIONS:
                 if action in choices:
                     policy.enable(self.library, action, bool(choices[action]))
@@ -1599,6 +1642,7 @@ class EngramService:
             def _refresh():
                 self.importing = False
                 self.store.index = None
+                self._sync_chats()
                 self.library.rebuild()
                 self._changed_locked()
 
@@ -1826,6 +1870,8 @@ class EngramWebServer:
                         self._json(service.cancel_ask())
                     elif path == "/api/conversations/remember":
                         self._json(service.remember_span(data["revision_id"], data["start"], data["end"], data.get("quote")))
+                    elif path == "/api/conversations/history":
+                        self._json(service.set_chat_history(data["key"], data["enabled"]))
                     elif path == "/api/review/accept":
                         self._json(service.review_accept(
                             data["proposal_id"],

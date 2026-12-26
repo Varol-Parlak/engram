@@ -80,8 +80,8 @@ def _scrub(store, revisions):
             db.execute("DELETE FROM automation_reviews WHERE seq=?", (seq,))
     for source_id, root in {(r["source_id"], r["root"]) for r in revisions}:
         db.execute("DELETE FROM sources WHERE id=?", (source_id,))
-        db.execute("DELETE FROM settings WHERE key IN (?,?)",
-                   ("capture-pending:" + root, "capture-baseline:" + source_id))
+        db.execute("DELETE FROM settings WHERE key IN (?,?,?)",
+                   ("capture-pending:" + root, "capture-baseline:" + source_id, "chat-history:" + source_id))
 
 
 def reconcile_erased_sources(store):
