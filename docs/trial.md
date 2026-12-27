@@ -50,7 +50,20 @@ Run `python -m engram.benchmark --live` to evaluate the default Qwen3.5 9B revie
 
 On the 25 evaluation notes, the earlier local AI classifier matched 9 of 27 expected items across 26 suggestions. The revised classifier matched 22 across 38 suggestions. Of 19 suggestions assigned to projects, 15 matched the expected project and 10 matched both project and category. No tentative item was promoted. Extra suggestions and incorrect assignments still require human review.
 
-On the nine live cases in `python -m tests.rag_benchmark --live`, answers passing the automatic completeness check went from 5/7 to 7/7. All eight expected facts had matching citations and the system returned no claims for either unsupported question. These small fixtures guided prompt development. Recheck with fresh examples before drawing conclusions about daily use.
+## Conversation retrieval benchmark
+
+The comparison used Windows Python 3.12.7 and temporary libraries. Each pair compares the same corpus and scoring rules at `053db4b` and `0c904da`. The expanded run adds a split prompt and reply, title context, a user confirmation and a Markdown answer. It contains 129 messages in six synthetic conversations. The original run contains 117 messages in four conversations.
+
+| Cases | Mode | Recall@1 | Recall@3 | Recall@10 | MRR | Complete grounded answers |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Original | Offline | 41.7% → 50.0% | 83.3% → 83.3% | 83.3% → 83.3% | 0.621 → 0.667 | — |
+| Original | Live | 37.5% → 62.5% | 100% → 100% | 100% → 100% | 0.714 → 0.857 | 4/7 → 7/7 |
+| Expanded | Offline | 50.0% → 62.5% | 81.3% → 87.5% | 87.5% → 87.5% | 0.667 → 0.756 | — |
+| Expanded | Live | 50.0% → 75.0% | 91.7% → 100% | 100% → 100% | 0.742 → 0.909 | 8/11 → 11/11 |
+
+Run `python -m tests.rag_benchmark` for offline retrieval. The expanded offline run tests 16 facts across 15 answerable questions. Both cross-language questions still missed without model assistance. Run `python -m tests.rag_benchmark --live` for the live subset with local `nomic-embed-text:latest` and `qwen3.5:9b`. The revised pipeline indexed 134/134 chunks, returned exact supporting quotes for 12/12 facts and abstained on both unsupported questions. Recall counts facts. MRR averages the reciprocal rank of the first matching fact per answerable question.
+
+These fixtures guided development. Recheck with fresh examples and inspect wording, speaker attribution and time qualifiers before drawing conclusions about everyday use.
 
 ## Before testing
 
