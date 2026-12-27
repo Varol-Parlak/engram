@@ -36,14 +36,32 @@ class RagBenchmarkTests(unittest.TestCase):
         claims = [dict(source=1, quote="Moss Gate", text="It starts at Moss Gate."),
                   dict(source=2, quote=rag.BRONZE.sentence, text="It ends at Bronze Pier.")]
         revision_ids = {fact.turn: fact.turn for fact in case.facts}
-        response = dict(sources=sources, claims=claims)
-        self.assertEqual(rag._score_claims(case, response, revision_ids),
-                         dict(claims=2, valid_quotes=2, supported_claims=2, answered_facts=2, complete=True))
+        def response():
+            return dict(sources=sources, claims=[dict(text=c["text"], kind="fact", citations=[
+                dict(source=c["source"], quote=c["quote"])]) for c in claims])
+
+        self.assertEqual(rag._score_claims(case, response(), revision_ids),
+                         dict(claims=2, citations=2, valid_quotes=2, supported_claims=2, answered_facts=2, complete=True))
         claims.extend([dict(source=3, quote="Moss Gate", text="It starts at Moss Gate."),
                        dict(source=2, quote="Bronze Pier", text="It ends at Silver Pier."),
                        dict(source=2, quote="Silver Pier", text="It ends there.")])
-        self.assertEqual(rag._score_claims(case, response, revision_ids),
-                         dict(claims=5, valid_quotes=4, supported_claims=2, answered_facts=2, complete=False))
+        self.assertEqual(rag._score_claims(case, response(), revision_ids),
+                         dict(claims=5, citations=5, valid_quotes=4, supported_claims=2, answered_facts=2, complete=False))
+
+    def test_pattern_requires_multiple_citations_and_tentative_language(self):
+        case = next(c for c in rag.CASES if c.name == "passion")
+        rows = [dict(revision_id=f.turn, text=f.sentence) for f in case.facts]
+        refs = [dict(source=i, quote=f.sentence) for i, f in enumerate(case.facts, 1)]
+        claim = dict(text="Robotics seems important to you.", kind="inference", citations=refs)
+
+        def complete(**updates):
+            response = dict(sources=rows, claims=[dict(claim, **updates)])
+            return rag._score_claims(case, response, {f.turn: f.turn for f in case.facts})["complete"]
+
+        self.assertTrue(complete())
+        self.assertFalse(complete(kind="fact"))
+        self.assertFalse(complete(citations=refs[:1]))
+        self.assertFalse(complete(text="Robotics is your passion."))
 
     def test_live_errors_do_not_count_as_abstentions(self):
         common = dict(sources=1, vector_hits=20, answer_completed=True, claims=0,

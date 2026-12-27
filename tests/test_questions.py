@@ -59,11 +59,11 @@ class QuestionTests(unittest.TestCase):
         self.assertFalse(result["claims"])
 
     def test_cited_answer_does_not_create_its_own_evidence(self):
-        claim = dict(text="The user considered a command palette.", source=1, quote="command palette")
+        claim = dict(text="The user considered a command palette.", kind="fact", citations=[dict(source=1, quote="command palette")])
         with patch("engram.questions.answer_model.answer", return_value=[claim]) as model:
             result = respond(self.path, self.q, history=[("What about Cedar?", "A project.")])
         self.assertEqual(result["claims"], [claim])
-        self.assertIn(claim["quote"], result["sources"][0]["text"])
+        self.assertIn(claim["citations"][0]["quote"], result["sources"][0]["text"])
         self.assertEqual(len(model.call_args.args[2]), 1)
         with closing(Store.reader(self.path)) as store:
             self.assertEqual(len(store.revisions()), 1)

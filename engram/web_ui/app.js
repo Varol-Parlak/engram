@@ -629,7 +629,7 @@
                   <div class="ask-turn-assistant">
                     <span class="ask-role">Engram</span>
                     ${t.claims.length ? t.claims.map((c, claim) => `
-                      <div class="ask-claim">${esc(c.text)}${c.passage >= 0 ? `<button type="button" class="cite-pill" data-cite-turn="${turn}" data-cite-claim="${claim}" data-cite-src="${c.passage}" title="Inspect citation">[${c.source}]</button>` : ""}</div>
+                      <div class="ask-claim">${c.kind === "inference" ? '<span class="muted inference-label">Possible pattern · </span>' : ""}${esc(c.text)}${c.citations.map((ref) => `<button type="button" class="cite-pill" data-cite-turn="${turn}" data-cite-claim="${claim}" data-cite-src="${ref.passage}" title="Inspect citation">[${ref.source}]</button>`).join("")}</div>
                       ${c.missing ? `<div class="muted" style="font-size:12.5px">${esc(c.missing)}</div>` : ""}
                     `).join("") : `<div class="ask-claim muted">${esc(t.error || "I couldn't find enough evidence to answer this question.")}</div>`}
                   </div>
@@ -785,17 +785,19 @@
   function askTurn(question, { claims = [], sources = [], error = "" }) {
     // Keep the original citation numbers, even when several quotes come from one source.
     const passages = [];
-    const citations = claims.map((claim) => {
-      const { source, quote } = claim;
-      const record = sources[source - 1];
-      if (!Number.isInteger(source) || !record) return { ...claim, passage: -1 };
-      let passage = passages.findIndex((p) => p.number === source && p.quote === quote);
-      if (passage < 0) {
-        passage = passages.length;
-        passages.push({ ...record, number: source, quote });
-      }
-      return { ...claim, passage };
-    });
+    const citations = claims.map((claim) => ({
+      ...claim,
+      citations: claim.citations.flatMap(({ source, quote }) => {
+        const record = sources[source - 1];
+        if (!Number.isInteger(source) || !record || !quote || !record.text.includes(quote)) return [];
+        let passage = passages.findIndex((p) => p.number === source && p.quote === quote);
+        if (passage < 0) {
+          passage = passages.length;
+          passages.push({ ...record, number: source, quote });
+        }
+        return [{ source, passage }];
+      }),
+    }));
     // An unanswered question can still offer matching passages for manual inspection.
     if (!claims.length) sources.forEach((s, i) => passages.push({ ...s, number: i + 1, quote: s.text }));
     return { question, claims: citations, sources: passages, error };
@@ -829,7 +831,7 @@
       a.sources = turn.sources;
       a.selectedSource = 0;
       if (res.claims?.length) {
-        a.history.push([question, res.claims.map((c) => c.text).join("\n")]);
+        a.history.push([question, res.claims.map((c) => c.kind === "inference" ? "[Tentative inference] " + c.text : c.text).join("\n")]);
         a.status = "Ask a follow-up or inspect a citation.";
       } else {
         a.status = res.error || "Try another question.";

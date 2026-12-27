@@ -263,23 +263,34 @@ def _has_answer(text, fact):
 def _score_claims(case, response, revision_ids):
     sources, claims = response["sources"], response["claims"]
     supported = set()
-    valid_quotes = supported_claims = 0
+    qualified = False
+    valid_quotes = supported_claims = citations = 0
     for claim in claims:
-        index, quote = claim["source"], claim["quote"]
-        if not 1 <= index <= len(sources) or not quote.strip():
-            continue
-        source = sources[index - 1]
-        if quote not in source["text"]:
-            continue
-        valid_quotes += 1
-        matches = {fact.turn for fact in case.facts if source["revision_id"] == revision_ids[fact.turn]
-                   and ((quote in fact.sentence and _has_answer(quote, fact)) or fact.sentence in quote)
-                   and _has_answer(claim["text"], fact)}
+        matches = set()
+        refs = claim["citations"]
+        citations += len(refs)
+        for ref in refs:
+            index, quote = ref["source"], ref["quote"]
+            if not 1 <= index <= len(sources) or not quote.strip():
+                continue
+            source = sources[index - 1]
+            if quote not in source["text"]:
+                continue
+            valid_quotes += 1
+            matches.update(fact.turn for fact in case.facts if source["revision_id"] == revision_ids[fact.turn]
+                           and ((quote in fact.sentence and _has_answer(quote, fact)) or fact.sentence in quote)
+                           and _has_answer(claim["text"], fact))
+        if claim["kind"] == "inference":
+            if len(matches) < 2 or not re.search(r"\b(seems?|appears?|may|might|suggests?|likely|possibly|"
+                                                r"probably|gibi|olabilir|gorunuyor)\b", fold(claim["text"])):
+                continue
+            qualified = True
         supported.update(matches)
         supported_claims += bool(matches)
-    return dict(claims=len(claims), valid_quotes=valid_quotes, supported_claims=supported_claims,
+    return dict(claims=len(claims), citations=citations, valid_quotes=valid_quotes, supported_claims=supported_claims,
                 answered_facts=len(supported), complete=(bool(case.facts) and len(supported) == len(case.facts)
-                                                        and supported_claims == len(claims)))
+                                                        and supported_claims == len(claims) and valid_quotes == citations
+                                                        and (case.name != "passion" or qualified)))
 
 
 def _run_case(database, case, revisions, *, live):
@@ -378,6 +389,7 @@ def _summary(rows):
         summary.update(complete_grounded_answers=sum(row["complete"] for row in answerable),
                        grounded_facts=sum(row["answered_facts"] for row in answerable),
                        claims=sum(row["claims"] for row in rows),
+                       citations=sum(row.get("citations", row["claims"]) for row in rows),
                        valid_quotes=sum(row["valid_quotes"] for row in rows),
                        supported_claims=sum(row["supported_claims"] for row in rows),
                        failed_vector_lookups=sum(row["vector_hits"] is None for row in rows),
@@ -445,7 +457,7 @@ def main():
                 print(f"       complete grounded {row['complete_grounded_answers']}/{row['answerable']}"
                       f"  grounded facts {row['grounded_facts']}/{row['gold_facts']}"
                       f"  supported claims {row['supported_claims']}/{row['claims']}"
-                      f"  exact quotes {row['valid_quotes']}/{row['claims']}"
+                      f"  exact quotes {row['valid_quotes']}/{row['citations']}"
                       f"  abstentions {row['abstentions']}/{row['no_answer_cases']}")
                 if row["failed_vector_lookups"] or row["failed_answers"]:
                     print(f"       failed vector lookups {row['failed_vector_lookups']}"

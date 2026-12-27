@@ -52,6 +52,12 @@ class FusionTests(TestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual(self.rows(Plan(("unrelated",), literals=("AB-22",))), [])
 
+    def test_copied_turn_with_different_windows_counts_once(self):
+        body = "First window " + "middle " * 300 + "Second window"
+        ids = [self.add(f"messages://conversation/{key}#turn-1", body if key == "a" else body.upper()) for key in ("a", "b")]
+        rows = self.rows(Plan(("unrelated",)), [[("r:"+rid, i*1200, .97) for i, rid in enumerate(ids)]])
+        self.assertEqual(len(rows), 1)
+
     def test_vector_chunk_anchors_inside_allowed_segment(self):
         text = "background " * 250 + "Specific craft." + " tail" * 600
         rid = self.add("long", text)

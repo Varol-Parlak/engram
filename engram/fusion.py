@@ -5,6 +5,7 @@ from functools import lru_cache
 
 from . import ask_retrieval as excerpts, intelligence, model_settings
 from .search import score
+from .store import digest
 from .threads import adjacent_turns, eligible_turns, thread_key, thread_title
 from .vectors import CHUNK_SIZE, VectorIndex
 
@@ -115,7 +116,8 @@ class Evidence:
             if item in self.superseded:
                 label += " · Superseded decision"
             source = excerpts._source(label, text, row["speaker"], row["written"], rid, pid, item)
-            source.update(thread_key=key, offset=pos, group=row["source_id"])
+            source.update(thread_key=key, offset=pos, group=row["source_id"],
+                          turn_digest=digest(normalized(" ".join(part for _, part in self.segments(rid)))) if key else None)
             if literal:
                 source["anchor"] = literal
             elif lexical and passage.strip() in text:
@@ -224,7 +226,7 @@ class Evidence:
             yield best[ident]
 
     def select(self, ranked, limit, count=12):
-        selected, seen = [], set()
+        selected, seen, turns_seen = [], set(), {}
         counts = Counter()
 
         def add(row):
@@ -234,11 +236,16 @@ class Evidence:
             thread = row.get("thread_key")
             rid = row["revision_id"]
             group = row["group"]
+            fingerprint = row.get("turn_digest")
+            if fingerprint and turns_seen.get(fingerprint, rid) != rid:
+                return False
             if (key in seen or counts[group] >= 2 or
                     (thread and counts[thread] >= 4) or
                     (not rid and self.plan.scope != "projects" and counts["cards"] >= 3)):
                 return False
             selected.append(row)
+            if fingerprint:
+                turns_seen[fingerprint] = rid
             seen.add(key)
             counts[group] += 1
             if thread:

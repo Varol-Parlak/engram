@@ -88,7 +88,7 @@ class ConnectedTests(TestCase):
 
     def test_verifier_vetoes_wrong_meaning_and_separates_missing_parts(self):
         source = dict(text="The draft suggests silver.", label="Draft", written="", speaker="assistant")
-        claim = dict(text="You approved silver.", source=1, quote=source["text"])
+        claim = dict(text="You approved silver.", kind="fact", citations=[dict(source=1, quote=source["text"])])
         chat = [{"claims": [claim]}, {"keep": [], "difference": False, "missing": ""}]
         with patch.object(local_model, "chat", side_effect=chat):
             self.assertEqual(answer_model.answer("What did I approve?", [source], [], verify=True), [])
@@ -102,13 +102,14 @@ class ConnectedTests(TestCase):
         claims = [dict(quote=f"Run took {x} minutes.", text="It was 7 minutes.", source=i)
                   for i, x in enumerate((34, 42), 1)]
         sources = [dict(text=c["quote"], speaker="user", written="", source=c["source"]) for c in claims]
+        claims = [dict(text=c.pop("text"), kind="fact", citations=[c]) for c in claims]
         data = dict(question="What was the difference?", sources=sources, history=[])
         with patch.object(local_model, "chat", return_value=dict(keep=[1, 2], difference=True, missing="")):
             result = answer_model._verify(data, claims, DEFAULT)
         self.assertIn("8 minutes", result[0]["text"])
-        self.assertEqual([c["source"] for c in result], [1, 2])
+        self.assertEqual([c["source"] for c in result[0]["citations"]], [1, 2])
         self.assertFalse(answer_model._difference(claims[:1], False))
-        self.assertFalse(answer_model._difference([claims[0], dict(claims[1], quote="42 hours")], False))
+        self.assertFalse(answer_model._difference([claims[0], dict(claims[1], citations=[dict(source=2, quote="42 hours")])], False))
 
     def test_difference_selects_original_inputs_only(self):
         data = dict(question="What was the difference?", history=[], sources=[
@@ -117,6 +118,6 @@ class ConnectedTests(TestCase):
         with patch.object(local_model, "chat", return_value={"inputs": ["1", "2"]}):
             result = answer_model._comparison_inputs(data, DEFAULT)
             self.assertIn("8 minutes", result[0]["text"])
-            self.assertEqual([c["source"] for c in result], [1, 2])
+            self.assertEqual([c["source"] for c in result[0]["citations"]], [1, 2])
         with patch.object(local_model, "chat", return_value={"inputs": ["2", "2"]}):
             self.assertFalse(answer_model._comparison_inputs(data, DEFAULT))

@@ -26,9 +26,10 @@ def run():
             started = perf_counter()
             result = questions.respond(store.path, question, project=pid)
             claims = result["claims"]
-            evidence = [result["sources"][c["source"] - 1] for c in claims]
+            refs = [ref for claim in claims for ref in claim["citations"]]
+            evidence = [result["sources"][c["source"] - 1] for c in refs]
             ids = {e["revision_id"] for e in evidence}
-            valid = all(c["quote"] in e["text"] for c, e in zip(claims, evidence))
+            valid = all(c["quote"] in e["text"] for c, e in zip(refs, evidence))
             supported = (set(required) <= ids and fold(value) in fold(" ".join(c["text"] for c in claims))
                          if required else not claims and result.get("generation_available") is True)
             rows.append(dict(stage=stage, question=question, passed=valid and supported,

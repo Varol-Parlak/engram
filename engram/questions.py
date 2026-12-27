@@ -133,6 +133,9 @@ def respond(database, question, project=None, since="", until="", history=(), ca
             response = _respond(database, question, project, since, until, history, current, end)
         if not current():
             return result("The library changed. Ask again to use the current evidence.")
+        for row in response["sources"]:
+            for private in ("group", "anchor", "turn_digest", "thread_key", "offset"):
+                row.pop(private, None)
         return response
 
 
@@ -207,7 +210,7 @@ def _respond(database, question, project, since, until, history, current, end):
                     return result()
                 missing = next((c["missing"] for c in claims if c.get("missing")), "")
                 # A tail-only citation in a full shortlist warrants a second look.
-                cited = [ref["source"] for claim in claims for ref in claim.get("citations", [claim])
+                cited = [ref["source"] for claim in claims for ref in claim.get("citations", ())
                          if "source" in ref]
                 weak = len(sources) == 12 and cited and min(cited) > len(sources) // 2
                 if claims and not missing and (attempt or not weak):

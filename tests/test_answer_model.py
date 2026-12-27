@@ -9,7 +9,14 @@ def source(text, speaker="user"):
     return {"text": text, "label": "Orchid", "speaker": speaker, "written": "2026-01-12"}
 
 
+def fact(claim):
+    row = claim.copy()
+    fields = {k: row.pop(k) for k in ("source", "quote") if k in row}
+    return dict(row, kind="fact", citations=[fields])
+
+
 def chat_response(*claims):
+    claims = [fact(c) for c in claims]
     return {"done": True, "message": {"content": json.dumps({"claims": claims})}}
 
 
@@ -18,6 +25,27 @@ class AnswerModelTests(unittest.TestCase):
         self.capabilities = self.enterContext(patch.object(local_model, "chat_capabilities",
                                                           return_value=["completion", "thinking"]))
 
+    def test_inference_needs_independent_verbatim_and_qualified_support(self):
+        rows = [dict(source("I love robotics."), revision_id="1", thread_key="chat:a"),
+                dict(source("I build robots every weekend."), revision_id="2", thread_key="chat:b")]
+        claim = dict(text="You seem interested in robotics.", kind="inference",
+                     citations=[dict(source=i, quote=row["text"]) for i, row in enumerate(rows, 1)])
+
+        def answer(sources, qualified=True, keep=True, proposed=claim):
+            review = dict(keep=[1] if keep else [], qualified=[1] if qualified else [], difference=False, missing="")
+            with patch.object(local_model, "chat", side_effect=[dict(claims=[proposed]), review]):
+                return answer_model.answer("Any pattern?", sources, [], verify=True)
+
+        self.assertEqual(answer(rows), [claim])
+        self.assertFalse(answer(rows, qualified=False))
+        self.assertFalse(answer(rows + [source("I gave up robotics.")], keep=False))
+        for changes in (dict(thread_key="chat:a"), dict(speaker="assistant"), dict(revision_id=None),
+                        dict(speaker="item"), dict(thread_key=None)):
+            self.assertFalse(answer([rows[0], dict(rows[1], **changes)]))
+        for quote in ("I made that up.", "I LOVE ROBOTICS."):
+            proposed = dict(claim, citations=[claim["citations"][0], dict(source=2, quote=quote)])
+            self.assertFalse(answer([rows[0], dict(rows[1], text="I LOVE ROBOTICS.")], proposed=proposed))
+
     def test_thinking_draft_is_not_evidence_and_reasoning_stays_private(self):
         draft = {"done": True, "message": {"thinking": "private reasoning", "content": "It took two days."}}
         invented = dict(source=1, text="It took two days.", quote="It took two days.")
@@ -25,10 +53,10 @@ class AnswerModelTests(unittest.TestCase):
         with patch.object(local_model, "_post", side_effect=[draft, chat_response(invented, real)]) as post:
             answer = answer_model.answer("How long was the trip?", [source(real["quote"])], [],
                                          model_settings.Settings(think=True))
-        self.assertEqual(answer, [dict(source=1, quote=real["quote"], text="It took three days.")])
+        self.assertEqual(answer, [fact(real)])
         final = post.call_args.args[1]
         self.assertEqual(final["format"]["properties"]["claims"]["items"]["required"],
-                         ["source", "quote", "text"])
+                         ["text", "kind", "citations"])
         self.assertNotIn("private reasoning", json.dumps(final))
         self.assertEqual(json.loads(final["messages"][1]["content"])["draft"], "It took two days.")
 
@@ -38,7 +66,7 @@ class AnswerModelTests(unittest.TestCase):
         invalid = [dict(claim, value="River House"), dict(claim, text="Buluşma yeri {value}."),
                    dict(claim, quote="We chose River House."), dict(claim, quote=[quote])]
         with patch.object(local_model, "_post", return_value=chat_response(*invalid, claim)):
-            self.assertEqual(answer_model.answer("Nerede buluşacağız?", [source(quote)], []), [claim])
+            self.assertEqual(answer_model.answer("Nerede buluşacağız?", [source(quote)], []), [fact(claim)])
 
     def test_spacing_markdown_and_typography_snap_back_to_exact_source(self):
         for original, model in [
@@ -49,7 +77,7 @@ class AnswerModelTests(unittest.TestCase):
             claim = dict(source=1, text="The assistant recommended this.", quote=model)
             with self.subTest(model=model), patch.object(local_model, "_post", return_value=chat_response(claim)):
                 sources = [source("Before. " + original + " After.", "assistant")]
-                self.assertEqual(answer_model.answer("Which option?", sources, []), [dict(claim, quote=original)])
+                self.assertEqual(answer_model.answer("Which option?", sources, []), [fact(dict(claim, quote=original))])
         for quote, text in [("a b", "a  b"), ("Use WAL mode", "Use a different WAL mode"),
                             ("Use SQLite", "Use sqlite"), ("argumentname", "argument__name")]:
             self.assertIsNone(answer_model._locate_verbatim_quote(quote, text))
@@ -60,12 +88,13 @@ class AnswerModelTests(unittest.TestCase):
         rows = [dict(source(proposal, "assistant"), revision_id="p", paired_revision_id="c"),
                 dict(source(confirmation), revision_id="c", paired_revision_id="p")]
         claim = dict(source=2, quote=confirmation, text="You agreed to use a helper function.")
-        replies = [dict(claims=[claim]), dict(keep=[1], difference=False, missing="")]
+        replies = [dict(claims=[fact(claim)]), dict(keep=[1], difference=False, missing="")]
         with patch.object(local_model, "chat", side_effect=replies) as chat:
-            self.assertEqual(answer_model.answer("What did I decide?", rows, [], verify=True), [claim])
-        audit = json.loads(chat.call_args.args[2])["evidence"][0]
-        self.assertEqual(audit["quote"], confirmation)
-        self.assertEqual(audit["paired_turn"], dict(speaker="assistant", text=proposal))
+            self.assertEqual(answer_model.answer("What did I decide?", rows, [], verify=True), [fact(claim)])
+        audit = json.loads(chat.call_args.args[2])
+        self.assertEqual(audit["evidence"][0]["quote"], confirmation)
+        self.assertEqual(audit["evidence"][0]["paired_turn"], dict(speaker="assistant", text=proposal))
+        self.assertIn(proposal, str(audit["other_records"]))
 
     def test_thinking_exhaustion_retries_once_without_exposing_partial_claims(self):
         claim = dict(source=1, text="The route ends at the pier.", quote="the pier")
@@ -73,7 +102,7 @@ class AnswerModelTests(unittest.TestCase):
         with patch.object(local_model, "_post", side_effect=[partial, chat_response(claim)]) as post:
             answer = answer_model.answer("Where does the route end?", [source("It ends at the pier.")],
                                          [], model_settings.Settings(think=True))
-        self.assertEqual(answer, [claim])
+        self.assertEqual(answer, [fact(claim)])
         first, second = (call.args[1] for call in post.call_args_list)
         self.assertTrue(first["think"])
         self.assertFalse(second["think"])
@@ -91,8 +120,8 @@ class AnswerModelTests(unittest.TestCase):
         post.assert_called_once()
         self.assertFalse(post.call_args.args[1]["think"])
         self.assertEqual(post.call_args.args[1]["format"]["properties"]["claims"]["items"]["required"],
-                         ["source", "quote", "text"])
-        self.assertEqual(answer, [dict(source=1, text="You picked blue.", quote="blue")])
+                         ["text", "kind", "citations"])
+        self.assertEqual(answer, [fact(valid)])
 
     def test_routine_claim_missing_text_is_rejected_even_with_exact_quote(self):
         missing = dict(source=1, quote="blue")
@@ -121,7 +150,7 @@ class AnswerModelTests(unittest.TestCase):
                  "quote": "Arama sekmesini korumaya karar verdim."}
         with patch.object(local_model, "_post", return_value=chat_response(claim)) as post:
             self.assertEqual(answer_model.answer("Hangi kararı aldım?", sources, [("Which project?", "Orchid")]),
-                             [claim])
+                             [fact(claim)])
         endpoint, payload = post.call_args.args
         self.assertEqual(endpoint, "/api/chat")
         self.assertEqual(payload["model"], model_settings.DEFAULT.model)
@@ -148,14 +177,14 @@ class AnswerModelTests(unittest.TestCase):
         ])
         for batch in (invalid[:6], invalid[6:]):
             with patch.object(local_model, "_post", return_value=chat_response(*batch, valid)):
-                self.assertEqual(answer_model.answer("What should we include?", sources, []), [claim])
+                self.assertEqual(answer_model.answer("What should we include?", sources, []), [fact(claim)])
 
     def test_duplicate_claims_use_the_first_verified_citation(self):
         sources = [source("Keep the Cedar maps offline."), source("The maps stay offline.")]
         claim = {"text": "You kept the maps offline.", "source": 1, "quote": "Keep the Cedar maps offline."}
         duplicate = {"text": "You  kept the maps offline", "source": 2, "quote": "The maps stay offline."}
         with patch.object(local_model, "_post", return_value=chat_response(claim, duplicate)):
-            self.assertEqual(answer_model.answer("What did we keep offline?", sources, []), [claim])
+            self.assertEqual(answer_model.answer("What did we keep offline?", sources, []), [fact(claim)])
 
     def test_bounds_context_and_validates_against_sent_excerpts(self):
         source_text = "a" * 2000 + "Hidden tail"
@@ -171,7 +200,7 @@ class AnswerModelTests(unittest.TestCase):
             settings, system, payload["options"]["num_predict"]))
         self.assertEqual(data["sources"][0]["source"], 2)
         self.assertNotIn("Hidden tail", content)
-        schema = payload["format"]["properties"]["claims"]["items"]["properties"]["source"]
+        schema = payload["format"]["properties"]["claims"]["items"]["properties"]["citations"]["items"]["properties"]["source"]
         self.assertEqual(schema["enum"], [entry["source"] for entry in data["sources"]])
 
     def test_long_question_stays_whole_and_ranked_turkish_evidence_fits(self):
@@ -184,7 +213,7 @@ class AnswerModelTests(unittest.TestCase):
         settings = model_settings.Settings(model="synthetic:9b", num_ctx=4096, num_batch=32, think=True)
         claim = {"text": "You restored the encrypted backups on Thursday.", "source": 1, "quote": quote}
         with patch.object(local_model, "_post", return_value=chat_response(claim)) as post:
-            self.assertEqual(answer_model.answer(question, sources, [], settings=settings), [claim])
+            self.assertEqual(answer_model.answer(question, sources, [], settings=settings), [fact(claim)])
         payload = post.call_args.args[1]
         system, content = (message["content"] for message in payload["messages"])
         self.assertEqual(json.loads(content)["question"], question)

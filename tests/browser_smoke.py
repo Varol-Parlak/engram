@@ -53,6 +53,10 @@ def exercise(server, folder, browser):
                       dict(text="Copper is the material.", source=2, quote="copper roof")]
         else:
             claims = []
+        claims = [dict(text=c.pop("text"), kind="fact", citations=[c]) for c in claims]
+        if "pattern" in question:
+            claims = [dict(text="You seem to prefer warm colors.", kind="inference",
+                           citations=[dict(source=1, quote="yellow door"), dict(source=2, quote="copper roof")])]
         return dict(claims=claims, sources=sources)
 
     # Keep --dump-dom waiting for the page load event until JS has finished.

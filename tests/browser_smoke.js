@@ -87,6 +87,13 @@
     await click('[data-cite-turn="0"][data-cite-claim="2"]');
     await wait(() => one("#ev-prose mark")?.textContent === "copper roof", "repeated citation");
     await click("#modal-close");
+    await ask("Any pattern?");
+    await visible(".inference-label");
+    for (const [idx, quote] of ["yellow door", "copper roof"].entries()) {
+      await click(`[data-cite-turn="2"][data-cite-src="${idx}"]`);
+      await wait(() => one("#ev-prose mark")?.textContent === quote, "inference citation " + idx);
+      await click("#modal-close");
+    }
     await ask("Was a budget chosen?");
     if (drawerLabels() !== "[1]Door|[2]Roof") throw Error("Missing fallback passages");
     await click("#ask-clear");
