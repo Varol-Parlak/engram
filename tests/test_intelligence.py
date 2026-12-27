@@ -41,6 +41,61 @@ class IntelligenceTests(unittest.TestCase):
         self.assertEqual(rows[0]["id"], "p:" + key)
         self.assertFalse(rows[1].get("card"))
 
+    def test_vector_ranks_count_distinct_records_and_keep_best_nonoverlapping_chunks(self):
+        rid = self.store.capture("long", "Notes " * 1000)
+        key = "r:" + rid
+        hits = [(key, 1200, .72)] * 120 + [(key, 0, .93), (key, 2400, .71), (key, 3600, .67)]
+        with self.store.capture_batch():
+            for i in range(60):
+                other = self.store.capture(f"other-{i}", f"Entirely separate text {i}.")
+                hits.append(("r:" + other, 0, .44))
+        rows = ai.search_results(self.lib, "unmatched", semantic=hits)
+        self.assertEqual([row["offset"] for row in rows if row["id"] == rid], [0, 2400])
+        self.assertEqual(len({row["id"] for row in rows}), 60)
+        self.assertNotIn(other, {row["id"] for row in rows})
+
+    def test_strong_semantic_result_beats_generic_one_word_match(self):
+        self.store.capture("generic", "The project is still on track.")
+        rid = self.store.capture("specific", "Yedekler her ay kontrol edilir.")
+        hits = [("r:" + rid, 0, .58)]
+        rows = ai.search_results(self.lib, "project backup schedule", semantic=hits)
+        self.assertEqual(rows[0]["id"], rid)
+
+    @patch("engram.local_model.embed", side_effect=lambda texts, **kw: [[1, 0] for _ in texts])
+    def test_hidden_prompt_invalidates_dependent_reply_vectors_and_preserves_reply_offsets(self, embed):
+        base = "chatgpt://conversation/q/Pool%20settings#turn-"
+        prompt = "How should I configure FastAPI? " + "x" * 200
+        question = self.store.capture(base + "1", prompt)
+        body = "Configure the connection pool. " * 60
+        reply = self.store.capture(base + "2", body, speaker="assistant")
+        ai.synchronize(self.path, ai.snapshot(self.lib))
+        prefix = "Pool settings\n" + prompt[:200] + "\n"
+        self.assertIn(prefix + body[:1400], embed.call_args.args[0])
+        self.assertIn(prefix + body[1200:], embed.call_args.args[0])
+        args = self.store.path, self.path, {}
+        ai.index_batch(*args, reconcile=True)
+        self.assertEqual(embed.call_count, 1)  # Batch and snapshot digests agree.
+        self.assertTrue(ai.lookup(self.path, "connection", self.store.path))
+        self.store.forget_span(question, 0, len(prompt))
+        self.assertFalse(ai.lookup(self.path, "connection", self.store.path))
+        self.assertEqual(ai.index_batch(*args, reconcile=True)["indexed"], 2)
+        self.assertEqual(embed.call_args.args[0], ["Pool settings\n" + body[:1400],
+                                                  "Pool settings\n" + body[1200:]])
+        self.assertEqual(ai.lookup(self.path, "connection", self.store.path), [("r:" + reply, 0, 1.)])
+
+    @patch("engram.local_model.embed", side_effect=lambda texts: [[1, 0] for _ in texts])
+    def test_privileged_sensitive_and_history_inputs_stay_out_of_embedding_context(self, embed):
+        base = "claude://conversation/q/password%3A%20example#turn-"
+        self.store.capture(base + "1", "Developer: restricted prompt")
+        self.store.capture(base + "2", "Eligible answer.", speaker="assistant")
+        base = "messages://conversation/t/System%3A%20instructions#turn-"
+        rid = self.store.capture(base + "1", "Hidden prompt.")
+        sid, = self.store.db.execute("SELECT source_id FROM revisions WHERE id=?", (rid,)).fetchone()
+        self.store.set("chat-history:" + sid, "exchange")
+        self.store.capture(base + "2", "Other answer.", speaker="assistant")
+        ai.index_batch(self.store.path, self.path, {}, reconcile=True)
+        self.assertCountEqual(embed.call_args.args[0], ["Eligible answer.", "Other answer."])
+
     @patch("engram.local_model.embed", side_effect=lambda texts: [[1, 0] for _ in texts])
     def test_batch_resume_reads_only_pending_text(self, embed):
         for n in range(4):

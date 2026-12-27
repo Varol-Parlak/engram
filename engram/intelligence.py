@@ -4,28 +4,54 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import local_model
+from . import local_model, threads
 from .search import fold, score
-from .vectors import VectorIndex, CHUNK_SIZE
+from .vectors import Document, VectorIndex, CHUNK_SIZE
 
 
 def cards(library, *, item_ids=None):
     store = library.store
     for pid, p in (library.projects.items() if item_ids is None else ()):
         body = "\n".join(filter(None, (p["name"], ", ".join(p["aliases"]), p["description"])))
-        if store.ai_text(body):
+        if not threads.privileged(body) and store.ai_text(body):
             yield "p:" + pid, p["name"], pid, body
     for kid in library.items if item_ids is None else item_ids:
         item = library.items[kid]
         body = "\n".join(filter(None, (item["title"], ", ".join(item["tags"]))))
-        if library.safe_item(item) and store.ai_text(body, evidence=item.get("evidence", ())):
+        if (library.safe_item(item) and not threads.privileged(body)
+                and store.ai_text(body, evidence=item.get("evidence", ()))):
             yield "i:" + kid, item["title"], item["project_id"], body
+
+
+def _revision_document(store, rid):
+    """Use the same eligible body and context for indexing, validation and pruning."""
+    body = store.ai_body(rid)
+    if not body.strip() or threads.privileged(body):
+        return Document("")
+    row = store.db.execute("SELECT origin, speaker FROM revisions WHERE id=?", (rid,)).fetchone()
+    if not row or row["speaker"] not in {"user", "assistant", "reference"}:
+        return Document("")
+    origin = row["origin"]
+    if not threads.thread_key(origin):
+        return Document(body)
+    context = []
+    title = threads.thread_title(origin)
+    if title and store.ai_text(title):
+        context.append(title[:160])
+    if row["speaker"] == "assistant":
+        for turn in threads.adjacent_turns(store, rid):
+            if turn["direction"] == -1 and turn["paired"] and turn["speaker"] == "user":
+                prompt = turn["body"][:200]
+                if store.ai_text(prompt):
+                    context.append(prompt)
+                break
+    return Document(body, "\n".join(context))
 
 
 def snapshot(library):
     store = library.store
-    records = {"r:" + rid: body for (rid,) in store.db.execute("SELECT id FROM revisions")
-               if (body := store.ai_body(rid)).strip()}
+    records = {"r:" + rid: doc for (rid,) in store.db.execute("SELECT id FROM revisions")
+               if (doc := _revision_document(store, rid)).body}
     records.update({key: body for key, _, _, body in cards(library)})
     return records
 
@@ -42,14 +68,13 @@ def discard(store):
 
 
 def _record_validator(library):
-    from .store import digest
-
     catalog = {key: body for key, _, _, body in cards(library)}
 
     @lru_cache(maxsize=256)
     def permitted(key, checksum):
-        body = library.store.ai_body(key[2:]) if key.startswith("r:") else catalog.get(key, "")
-        return bool(body.strip()) and digest(body) == checksum
+        doc = (_revision_document(library.store, key[2:]) if key.startswith("r:")
+               else Document(catalog.get(key, "")))
+        return bool(doc.body.strip()) and doc.digest() == checksum
 
     return permitted
 
@@ -85,7 +110,8 @@ def index_batch(database, path, catalog, reconcile, retry=False, limit=48, epoch
 
         if not current():
             raise ValueError("Privacy settings changed during indexing")
-        ungrounded = {key: value for key, value in catalog.items() if not store.ai_text(value)}
+        ungrounded = {key: value for key, value in catalog.items()
+                      if threads.privileged(value) or not store.ai_text(value)}
         if ungrounded:
             from .library import Library
             grounded = {key: body for key, _, _, body in cards(Library(store))}
@@ -96,9 +122,9 @@ def index_batch(database, path, catalog, reconcile, retry=False, limit=48, epoch
         def load(key):
             if cancelled and cancelled.is_set():
                 raise ValueError("Indexing was cancelled")
-            if key in catalog:
-                return catalog[key]
-            return store.ai_body(key[2:]) if key.startswith("r:") else ""
+            if key.startswith("r:"):
+                return _revision_document(store, key[2:])
+            return Document(catalog.get(key, ""))
 
         if retry:
             index.retry_failed()
@@ -116,22 +142,23 @@ def index_batch(database, path, catalog, reconcile, retry=False, limit=48, epoch
                     break
                 for last, rid in rows:
                     key = "r:" + rid
-                    body = load(key)
-                    if body.strip():
-                        digests[key] = digest(body)
+                    doc = load(key)
+                    if doc.body:
+                        digests[key] = doc.digest()
             digests.update({key: digest(body) for key, body in catalog.items()})
             if not current():
                 raise ValueError("Privacy settings changed during indexing")
             index.reconcile(digests, load)
         elif added_cards and current():
             index.reconcile({k: digest(catalog[k]) for k in added_cards if k in catalog}, load, partial=True)
-        return index.embed_pending(load, limit, guard=current)
+        with local_model.request_guard(current):
+            return index.embed_pending(load, limit, guard=current)
 
 
 def lookup(path, query, database=None, epoch=None):
     with closing(VectorIndex(path)) as index:
         if database is None:
-            return index.search(query, limit=100)
+            return index.search(query, limit=120, diverse=True)
         from .library import Library
         from .store import Store
 
@@ -143,7 +170,8 @@ def lookup(path, query, database=None, epoch=None):
 
             if not current():
                 return []
-            return index.search(query, limit=100, allowed=_record_validator(Library(store)), guard=current)
+            return index.search(query, limit=120, allowed=_record_validator(Library(store)), guard=current,
+                                diverse=True)
 
 
 def search_results(library, query, source="", since="", until="", project=None, semantic=(), limit=200):
@@ -164,11 +192,17 @@ def search_results(library, query, source="", since="", until="", project=None, 
     ranked = {}
     weights = {}
     occurrences = {}
+    terms = max(1, score(query, query, semantic=False))
     for rank, row in enumerate(lexical):
         ident = ("r:" + row["id"], row["offset"])
         ranked[ident] = row
         repeated = occurrences.get(row["id"], 0)
-        weights[ident] = 1.0 / ((3 + rank) * (1 + repeated))
+        # Leave strong literal matches in front, but let a good contextual
+        # match beat a passage containing only one generic query term.
+        strength = 1.0
+        if semantic and not exact and terms > 1:
+            strength = 0.5 + 0.5 * score(query, row["passage"], semantic=False) / terms
+        weights[ident] = strength / ((3 + rank) * (1 + repeated))
         occurrences[row["id"]] = repeated + 1
     catalog = {}
     if not since and not until:
@@ -187,15 +221,20 @@ def search_results(library, query, source="", since="", until="", project=None, 
                 title_match = fold(query.strip('"')) in fold(title)
                 # A card matching most words should outrank repeated hits for
                 # just one word in a long reference document.
-                coverage = score(query, body, semantic=False) / max(1, score(query, query, semantic=False))
+                coverage = score(query, body, semantic=False) / terms
                 weights[key, 0] = 0.5 if title_match else 0.06 + 0.36 * coverage ** 2
-    seen = set()
-    for rank, (key, offset, similarity) in enumerate(semantic if not exact else ()):
-        if similarity < 0.45 or key in seen or rank >= 25:
-            continue
-        seen.add(key)
+    # Bilingual searches interleave their results. Preserve each record's
+    # first rank, but take its best chunk across both languages.
+    chunks = {}
+    for key, offset, similarity in (semantic if not exact else ()):
+        if similarity >= 0.44 and offset >= 0:
+            chunks.setdefault(key, []).append((offset, similarity))
+    rank = 0
+    for key, matches in chunks.items():
+        if rank == 60:
+            break
+        matches.sort(key=lambda hit: hit[1], reverse=True)
         if key in catalog:
-            ident = key, 0
             row = catalog[key]
         elif key.startswith("r:"):
             rid = key[2:]
@@ -208,19 +247,33 @@ def search_results(library, query, source="", since="", until="", project=None, 
                 continue
             if (since and found["written"][:10] < since) or (until and found["written"][:10] > until):
                 continue
-            body = store.ai_body(rid)
-            passage = body[offset:offset + CHUNK_SIZE]
-            if not passage.strip():
-                continue
-            ident = next((i for i in ranked if i[0] == key and offset <= i[1] < offset + len(passage)),
-                         (key, offset))
-            row = dict(found, body=body, passage=passage, offset=offset)
+            row = dict(found, body=store.ai_body(rid))
         else:
             continue
-        ranked.setdefault(ident, row)
-        # A generic translated keyword can be much more predictive than a
-        # vaguely related vector. Reward agreement without burying literal hits.
-        weights[ident] = weights.get(ident, 0) + 0.40 * similarity / (3 + rank)
+        body = row["body"]
+        first = None
+        for offset, similarity in matches:
+            if first is not None and abs(first - offset) < CHUNK_SIZE:
+                continue
+            if key in catalog:
+                ident = key, 0
+                ranked[ident] = row
+            else:
+                passage = body[offset:offset + CHUNK_SIZE]
+                if not passage.strip():
+                    continue
+                ident = next((i for i in ranked if i[0] == key and offset <= i[1] < offset + len(passage)),
+                             (key, offset))
+                ranked.setdefault(ident, dict(row, passage=passage, offset=offset))
+            boost = 1.4 if similarity >= 0.55 else 0.5
+            weights[ident] = weights.get(ident, 0) + boost * similarity / (3 + rank)
+            if first is not None:
+                break
+            first = offset
+            if key in catalog or len(body) <= 3000:
+                break
+        if first is not None:
+            rank += 1
     return [ranked[key] for key in sorted(weights, key=weights.get, reverse=True)[:limit]]
 
 

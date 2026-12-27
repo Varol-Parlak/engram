@@ -3,6 +3,7 @@
 import hashlib
 import heapq
 import math
+from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
 import struct
@@ -14,7 +15,28 @@ from uuid import uuid4
 CHUNK_SIZE = 1400
 CHUNK_OVERLAP = 200
 BATCH_SIZE = 16
-INDEX_VERSION = 2
+INDEX_VERSION = 3
+
+
+@dataclass(frozen=True)
+class Document:
+    """Context affects each embedding, but never the offsets in the original body."""
+    body: str
+    context: str = ""
+
+    def digest(self):
+        # Frame the prefix separately so moving text between fields invalidates
+        # the cache even when the concatenated strings are identical.
+        checksum = hashlib.sha256()
+        if self.context:
+            prefix = self.context.encode("utf-8")
+            checksum.update(b"\xff" + len(prefix).to_bytes(8) + prefix)
+        checksum.update(self.body.encode("utf-8"))
+        return checksum.hexdigest()
+
+    def chunk(self, offset):
+        passage = self.body[offset:offset + CHUNK_SIZE]
+        return self.context + "\n" + passage if self.context else passage
 
 
 def _chunk_offsets(body):
@@ -102,12 +124,14 @@ class VectorIndex:
     def close(self):
         self.db.close()
 
-    def sync(self, records: dict[str, str], *, limit: int | None = None) -> dict:
+    def sync(self, records: dict[str, str | Document], *, limit: int | None = None) -> dict:
         """Reconcile a full snapshot and embed at most limit pending chunks."""
-        digests = {key: hashlib.sha256(body.encode("utf-8")).hexdigest()
-                   for key, body in records.items()}
-        self.reconcile(digests, records.__getitem__)
-        return self.embed_pending(records.__getitem__, limit)
+        def load(key):
+            value = records[key]
+            return Document(value) if isinstance(value, str) else value
+
+        self.reconcile({key: load(key).digest() for key in records}, load)
+        return self.embed_pending(load, limit)
 
     def reconcile(self, digests, load, *, partial=False):
         """Read text only for new or changed records."""
@@ -134,7 +158,7 @@ class VectorIndex:
                     continue
                 self.db.execute("INSERT INTO records VALUES (?, ?, ?)", (key, digests[key], uuid4().hex))
                 self.db.executemany("INSERT INTO chunks (key, offset) VALUES (?, ?)",
-                                    ((key, offset) for offset in _chunk_offsets(load(key))))
+                                    ((key, offset) for offset in _chunk_offsets(load(key).body)))
 
     def embed_pending(self, load, limit, *, guard=None):
         from . import local_model
@@ -147,11 +171,11 @@ class VectorIndex:
             batch = pending[start:start + BATCH_SIZE]
             rows, texts = [], []
             for key, offset, generation, expected in batch:
-                body = load(key)
-                if hashlib.sha256(body.encode("utf-8")).hexdigest() != expected:
+                document = load(key)
+                if document.digest() != expected:
                     continue
                 rows.append((key, offset, generation))
-                texts.append(body[offset:offset + CHUNK_SIZE])
+                texts.append(document.chunk(offset))
             if not texts:
                 continue
             if guard is not None and not guard():
@@ -171,11 +195,14 @@ class VectorIndex:
         """).fetchone()
         return {"total": total, "indexed": indexed, "pending": total - indexed - failed, "failed": failed}
 
-    def search(self, query: str, limit: int = 100, *, allowed=None, guard=None) -> list[tuple[str, int, float]]:
+    def search(self, query: str, limit: int = 100, *, allowed=None, guard=None,
+               diverse=False) -> list[tuple[str, int, float]]:
         from . import local_model
         from .store import sensitive
+        from .threads import privileged
 
-        if limit <= 0 or not query.strip() or sensitive(query) or (guard is not None and not guard()):
+        if (limit <= 0 or not query.strip() or sensitive(query) or privileged(query)
+                or (guard is not None and not guard())):
             return []
         signature = _signature(local_model)
         eligible = """
@@ -197,7 +224,7 @@ class VectorIndex:
         little_endian = sys.byteorder == "little"
         rows = self.db.execute("SELECT key, offset, vector, digest " + eligible + " ORDER BY key, offset", (signature,))
 
-        if allowed is None:
+        if allowed is None and not diverse:
             def matches():
                 for key, offset, blob, _ in rows:
                     if len(blob) == layout.size:
@@ -218,8 +245,16 @@ class VectorIndex:
         if guard is not None and not guard():
             return []
         result = []
+        offsets = {}
         for score, key, offset, checksum in scored:
-            if allowed(key, checksum):
+            # Apply diversity before the global limit. A long reference with
+            # hundreds of similar chunks must not crowd out other records.
+            previous = offsets.get(key)
+            if diverse and previous and (len(previous) == 2 or abs(previous[0] - offset) < CHUNK_SIZE):
+                continue
+            if allowed is None or allowed(key, checksum):
+                if diverse:
+                    offsets.setdefault(key, []).append(offset)
                 result.append((key, offset, score))
                 if len(result) == limit:
                     break

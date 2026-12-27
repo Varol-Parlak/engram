@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import engram
-from engram.vectors import VectorIndex
+from engram.vectors import Document, VectorIndex
 
 
 class FakeModelError(Exception):
@@ -63,6 +63,21 @@ class VectorIndexTests(unittest.TestCase):
         self.assertEqual(self.index.sync(records, limit=2)["pending"], 0)
         self.model.embed.assert_called_with([body[1200:2600], body[2400:]])
         self.assertEqual([hit[1] for hit in self.index.search("query")], [0, 1200, 2400])
+
+    def test_context_is_repeated_without_shifting_offsets_or_persisting_the_prefix(self):
+        body = "a" * 1400 + "end"
+        self.index.sync({"r:a": Document(body, "private prefix")})
+        self.model.embed.assert_called_once_with(["private prefix\n" + body[:1400],
+                                                  "private prefix\n" + body[1200:]])
+        self.assertNotIn(b"private prefix", self.path.read_bytes())
+        self.assertEqual([hit[1] for hit in self.index.search("query")], [0, 1200])
+        self.index.sync({"r:a": Document(body, "changed")}, limit=0)
+        self.assertEqual(self.index.search("query"), [])
+
+    def test_diverse_lookup_limits_one_long_message_before_applying_global_limit(self):
+        self.index.sync({"r:a": "long" * 5000, "r:b": "other"})
+        hits = self.index.search("query", limit=3, diverse=True)
+        self.assertEqual([hit[:2] for hit in hits], [("r:a", 0), ("r:a", 2400), ("r:b", 0)])
 
     def test_replaces_changed_project_and_removes_orphans_before_inference(self):
         self.index.sync({"p:a": "near", "r:b": "near"})
