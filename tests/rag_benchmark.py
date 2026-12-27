@@ -10,7 +10,7 @@ review of language and wording.
 """
 
 import argparse
-from contextlib import closing
+from contextlib import closing, ExitStack
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -19,7 +19,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from unittest.mock import patch
 
-from engram import intelligence, local_model, model_settings, questions
+from engram import answer_model, ask_retrieval, intelligence, local_model, model_settings, questions
 from engram.conversations import import_conversations
 from engram.library import Library
 from engram.search import fold
@@ -72,6 +72,15 @@ HELPER = Fact("service/confirm", "Agreed, let's do the helper function.", ("help
 WAL = Fact("service/wal", "Use **SQLite** in\nWAL mode.", ("WAL",))
 
 
+LOVE = Fact("studio/love", "I love building robots and want to pursue robotics.", ("robot", "robotics"))
+PURSUIT = Fact("club/pursuit", "I spend every weekend building robots at the robotics club.", ("robot", "robots", "robotics"))
+CODE = Fact("service/fault", "Resolve ERR_QX-741B by flushing the spool.", ("spool",))
+SUBJECT = Fact("weaving/start", "Have you tried tablet weaving?", ("weaving",))
+PRONOUN = Fact("weaving/reply", "I love it.", ("love", "weaving"))
+BLUE = Fact("club/blue", "Turnuvanın renk kodu mavidir.", ("mavidir", "mavi"))
+RED = Fact("studio/red", "Turnuvanın renk kodu kırmızıdır.", ("kırmızıdır", "kırmızı"))
+
+
 LONG_HISTORY = (
     ("What is the lantern festival route?", "The route was discussed in the festival planning chat."),
     ("And where does it start?", "Moss Gate."),
@@ -108,10 +117,20 @@ CASES = (
     Case("title-context", "en", "When did I upload the transcript for Erasmus?", (TRANSCRIPT,), live=True),
     Case("confirmed-suggestion", "en", "What did I decide about a helper function?", (HELPER,), live=True),
     Case("markdown-reply", "en", "Which SQLite journal mode did the assistant recommend?", (WAL,), live=True),
+    Case("passion", "en", "What's my passion?", (LOVE, PURSUIT), live=True),
+    Case("pursue", "en", "What do I love and want to pursue?", (LOVE, PURSUIT), live=True),
+    Case("unseen-turkish", "tr", "Hafta sonlarımı hangi uğraşa ayırıyorum?", (PURSUIT,), live=True),
+    Case("identifier", "en", "How do I resolve ERR_QX-741B?", (CODE,), live=True),
+    Case("reference", "en", "How do I feel about tablet weaving?", (SUBJECT, PRONOUN), live=True),
+    Case("conflict", "tr", "Turnuvanın renk kodu nedir?", (BLUE, RED), live=True),
+    Case("ambiguous", "tr", "O ikisinden hangisini sevdim?", (), live=True),
 )
 
 
 THREADS = {
+    "studio": ("Studio journal", None),
+    "club": ("Weekend plans", None),
+    "weaving": ("A new craft", None),
     "service": ("API architecture", None),
     "erasmus": ("Erasmus Application Documents", None),
     "lantern": ("Lantern festival planning", (
@@ -159,6 +178,9 @@ def _long_turn(fact):
 
 
 EXTRAS = (
+    *((fact.turn, "assistant" if fact == SUBJECT else "user", f"2025-06-{day:02d}", fact.sentence)
+      for day, fact in enumerate((LOVE, PURSUIT, CODE, SUBJECT, PRONOUN, BLUE, RED), 1)),
+    ("service/other", "user", "2025-06-09", "Resolve ERR_QX-741A by restarting the worker."),
     ("service/question", "user", "2025-05-01", "How should I configure connection pooling for my FastAPI service?"),
     (POOL.turn, "assistant", "2025-05-02", POOL.sentence + "\n\n- Recycle connections every 1800s."),
     ("service/propose", "assistant", "2025-05-03", "I recommend a helper function."),
@@ -263,39 +285,71 @@ def _score_claims(case, response, revision_ids):
 def _run_case(database, case, revisions, *, live):
     started = perf_counter()
     options = dict(since=case.since, until=case.until, history=case.history)
-    if live:
-        vector_hits = None
-        answer_completed = False
-        original_lookup = intelligence.lookup
-        original_answer = questions.answer_model.answer
+    stages = dict.fromkeys(("planning", "vector", "lexical", "answer", "verification"), 0.)
+    raw, packed = [], []
+    vector_hits = None
+    answer_completed = False
+    original_rows = ask_retrieval._ranked_rows
+    original_pack = answer_model._pack
 
-        def lookup(*args, **kwargs):
-            nonlocal vector_hits
-            hits = original_lookup(*args, **kwargs)
-            vector_hits = len(hits)
-            return hits
+    def observe_rows(*args, **kwargs):
+        raw.clear()
+        for row in original_rows(*args, **kwargs):
+            raw.append(dict(revision_id=row["id"], text=row["passage"]))
+            yield row
 
-        def answer(*args, **kwargs):
-            nonlocal answer_completed
-            claims = original_answer(*args, **kwargs)
-            answer_completed = True
-            return claims
+    def observe_pack(question, history, ranked, plan):
+        data = original_pack(question, history, ranked, plan)
+        mapping = dict(ranked)
+        packed[:] = [dict(row, revision_id=mapping[row["source"]]["revision_id"]) for row in data["sources"]]
+        return data
 
-        with patch.object(intelligence, "lookup", side_effect=lookup), \
-                patch.object(questions.answer_model, "answer", side_effect=answer):
-            response = questions.respond(database, case.question, **options)
-    else:
-        with patch.object(questions.answer_model, "translated_query", return_value=""), \
-                patch.object(questions.answer_model, "answer", return_value=[]):
-            response = questions.respond(database, case.question, **options)
+    def measure(module, name, stage):
+        original = getattr(module, name)
+
+        def timed(*args, **kwargs):
+            nonlocal vector_hits, answer_completed
+            start = perf_counter()
+            try:
+                result = original(*args, **kwargs)
+                if stage == "vector":
+                    vector_hits = len(result)
+                if stage == "answer":
+                    answer_completed = True
+                return result
+            finally:
+                stages[stage] += perf_counter() - start
+
+        stack.enter_context(patch.object(module, name, timed))
+
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(ask_retrieval, "_ranked_rows", observe_rows))
+        stack.enter_context(patch.object(answer_model, "_pack", observe_pack))
+        if not live:
+            stack.enter_context(patch.object(local_model, "chat", return_value={"claims": []}))
+        measure(answer_model, "prepare", "planning")
+        measure(questions, "_translation", "planning")
+        measure(intelligence, "lookup", "vector")
+        measure(ask_retrieval, "retrieve", "lexical")
+        measure(answer_model, "answer", "answer")
+        measure(answer_model, "_verify", "verification")
+        response = questions.respond(database, case.question, **options)
+    stages["answer"] -= stages["verification"]
     rows = response["sources"]
-    ranks = [_fact_rank(fact, rows, revisions) for fact in case.facts]
-    report = dict(case=case.name, language=case.language, ranks=ranks, sources=len(rows),
-                  seconds=round(perf_counter() - started, 3))
+
+    def ranks_in(items):
+        return [_fact_rank(fact, items, revisions) for fact in case.facts]
+
+    report = dict(case=case.name, language=case.language, raw_ranks=ranks_in(raw),
+                  ranks=ranks_in(rows), packed_ranks=ranks_in(packed), sources=len(rows),
+                  stages={k: round(v, 5) for k, v in stages.items()}, seconds=round(perf_counter() - started, 4))
     if live:
-        report.update(_score_claims(case, response, revisions),
-                      error=response["error"], vector_hits=vector_hits, answer_completed=answer_completed,
-                      claim_details=response["claims"])
+        visible = {row["source"]: row["text"] for row in packed}
+        sent = [dict(row, text=visible.get(i, "")) for i, row in enumerate(rows, 1)]
+        report.update(_score_claims(case, dict(response, sources=sent), revisions),
+                      reached_answer=[bool(rank) for rank in report["packed_ranks"]],
+                      verified=bool(response["claims"]), error=response["error"], vector_hits=vector_hits,
+                      answer_completed=answer_completed, claim_details=response["claims"])
     return report
 
 
@@ -312,6 +366,11 @@ def _summary(rows):
                                         for row in answerable),
                    no_answer_cases=len(rows) - len(answerable),
                    empty_no_answer_cases=sum(not row["sources"] for row in rows if not row["ranks"]))
+    if rows and "stages" in rows[0]:
+        summary.update(mean_seconds=sum(r["seconds"] for r in rows) / len(rows),
+                       stage_seconds={k: sum(r["stages"][k] for r in rows) / len(rows)
+                                      for k in rows[0]["stages"]},
+                       packed_facts=sum(bool(rank) for r in rows for rank in r["packed_ranks"]))
     if rows and "claims" in rows[0]:
         summary.update(complete_grounded_answers=sum(row["complete"] for row in answerable),
                        grounded_facts=sum(row["answered_facts"] for row in answerable),
@@ -388,8 +447,11 @@ def main():
                 if row["failed_vector_lookups"] or row["failed_answers"]:
                     print(f"       failed vector lookups {row['failed_vector_lookups']}"
                           f"  failed answers {row['failed_answers']}")
+        print("  Mean seconds", round(report[mode]["all"]["mean_seconds"], 4),
+              {k: round(v, 4) for k, v in report[mode]["all"]["stage_seconds"].items()})
+        print("  Case                       Raw -> selected -> packed")
         for row in report[mode]["cases"]:
-            detail = f"  {row['case']:25s} {str(row['ranks']):12s} {row['sources']:2d} sources  {row['seconds']:7.3f}s"
+            detail = f"  {row['case']:25s} {row['raw_ranks']} -> {row['ranks']} -> {row['packed_ranks']} {row['sources']:2d} sources  {row['seconds']:7.3f}s"
             if mode == "live":
                 detail += f"  {row['answered_facts']} grounded facts, {row['claims']} claims"
                 if row["error"]:

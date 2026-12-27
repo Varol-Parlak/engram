@@ -15,6 +15,10 @@ class RagBenchmarkTests(unittest.TestCase):
         self.assertEqual(report["offline"]["all"]["gold_facts"], sum(len(case.facts) for case in rag.CASES))
         self.assertIsNotNone(cases["buried-english"]["ranks"][0])
         self.assertIsNotNone(cases["buried-turkish"]["ranks"][0])
+        self.assertIsNone(cases["passion"]["raw_ranks"][0])
+        self.assertEqual(cases["pursue"]["packed_ranks"][0], 1)
+        self.assertEqual(set(cases["identifier"]["stages"]),
+                         {"planning", "vector", "lexical", "answer", "verification"})
         self.assertGreater(rag._long_turn(rag.WICK).index(rag.WICK.sentence), 1400)
         self.assertGreater(rag._long_turn(rag.BAKE).index(rag.BAKE.sentence), 1400)
 
