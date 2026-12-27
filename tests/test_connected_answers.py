@@ -87,7 +87,7 @@ class ConnectedTests(TestCase):
 
     def test_verifier_vetoes_wrong_meaning_and_separates_missing_parts(self):
         source = dict(text="The draft suggests silver.", label="Draft", written="", speaker="assistant")
-        claim = dict(text="You approved silver.", source=1, quote=source["text"], value="silver")
+        claim = dict(text="You approved silver.", source=1, quote=source["text"])
         chat = [{"claims": [claim]}, {"keep": [], "difference": False, "missing": ""}]
         with patch.object(local_model, "chat", side_effect=chat):
             self.assertEqual(answer_model.answer("What did I approve?", [source], [], verify=True), [])
