@@ -9,6 +9,116 @@ _ORIGIN = re.compile(
     r"(?P<provider>chatgpt|claude|messages|(?P<activity>gemini))://conversation/(?P<thread>[^/?#]+)"
     r"(?:/(?P<title>[^/?#]+))?#(?(activity)activity|turn-(?P<turn>[1-9][0-9]{0,18}))"
 )
+_PRIVILEGED = re.compile(
+    r"(?im)^\s*(?:[>#*\-]+\s*)?(?:system|developer|tool)(?:\s+(?:prompt|message|instructions?))?\s*:"
+)
+
+
+def privileged(text: str) -> bool:
+    return bool(_PRIVILEGED.search(text))
+
+
+def thread_key(origin: str, source_id="") -> str | None:
+    """Titles may change on re-import. Only group by provider and conversation ID."""
+    parsed = _ORIGIN.fullmatch(origin)
+    if parsed:
+        return f"{parsed['provider']}::{parsed['thread']}"
+    return None
+
+
+def _turns(store, key):
+    """Use the origin index even if the title has changed since import."""
+    provider, thread = key.split("::", 1)
+    prefix = f"{provider}://conversation/{thread}"
+    # Both '#' (untitled) and '/' (titled) sort below '0'. Check the exact
+    # thread ID as well, as a neighboring ID could share the same prefix.
+    rows = store.db.execute("""
+        SELECT r.id, r.origin, r.speaker, r.written, r.uncertain, m.message_id, m.parent_id
+        FROM revisions r LEFT JOIN message_metadata m USING(source_id)
+        WHERE r.origin >= ? AND r.origin < ?
+          AND r.rowid=(SELECT max(rowid) FROM revisions WHERE source_id=r.source_id)
+        ORDER BY r.rowid
+    """, (prefix + "#", prefix + "0"))
+    turns = [row for row in rows if thread_key(row["origin"]) == key]
+    if provider == "gemini":
+        turns.sort(key=lambda r: (r["written"], r["speaker"] != "user"))
+    else:
+        turns.sort(key=lambda r: int(r["origin"].rsplit("-", 1)[1]))
+    return turns
+
+
+def _eligible_turn(store, row):
+    # Never treat the remaining fragment of a redacted message as a confirmation.
+    if row["speaker"] not in {"user", "assistant"} or not store.ai_span(row["id"]):
+        return None
+    turn = store.db.execute("""
+        SELECT r.*, s.root FROM revisions r JOIN sources s ON s.id=r.source_id WHERE r.id=?
+    """, (row["id"],)).fetchone()
+    if turn and not privileged(turn["body"]):
+        return dict(turn)
+    return None
+
+
+def eligible_turns(store, key):
+    """Yield complete, eligible turns in conversation order."""
+    for row in _turns(store, key):
+        if turn := _eligible_turn(store, row):
+            yield turn
+
+
+def adjacent_turns(store, revision_id, window=1) -> list[dict]:
+    """Return eligible neighbors. A Gemini neighbor need not be the paired reply."""
+    origin = store.db.execute("SELECT origin FROM revisions WHERE id=?", (revision_id,)).fetchone()
+    if not origin or not (key := thread_key(origin[0])) or window < 1:
+        return []
+    turns = _turns(store, key)
+    anchor = next((i for i, r in enumerate(turns) if r["id"] == revision_id), None)
+    if anchor is None or not _eligible_turn(store, turns[anchor]):
+        return []
+
+    gemini = key.startswith("gemini::")
+    selected = turns[anchor]
+    if gemini:
+        same_time = [r for r in turns if r["written"] == selected["written"] and not r["uncertain"]]
+        pair = len(same_time) == 2 and {r["speaker"] for r in same_time} == {"user", "assistant"}
+
+    def step(i, direction):
+        row = turns[i]
+        if not gemini:
+            if direction < 0 and row["parent_id"]:
+                return next((j for j, r in enumerate(turns) if r["message_id"] == row["parent_id"]), None)
+            if direction > 0 and row["message_id"]:
+                child = next((j for j, r in enumerate(turns) if r["parent_id"] == row["message_id"]), None)
+                if child is not None:
+                    return child
+        j = i + direction
+        if 0 <= j < len(turns):
+            if gemini:
+                return j
+            # A missing or differently parented turn is a boundary, not a shortcut.
+            if direction > 0 and turns[j]["parent_id"]:
+                return None
+            if int(turns[j]["origin"].rsplit("-", 1)[1]) == int(row["origin"].rsplit("-", 1)[1]) + direction:
+                return j
+        return None
+
+    result = []
+    seen = {anchor}
+    for direction in (-1, 1):
+        i = anchor
+        for distance in range(1, window + 1):
+            i = step(i, direction)
+            if i is None or i in seen or not (turn := _eligible_turn(store, turns[i])):
+                break
+            seen.add(i)
+            paired = distance == 1 and selected["speaker"] != turn["speaker"]
+            if gemini:
+                paired = paired and pair and turns[i] in same_time and selected in same_time
+            turn.update(direction=direction, paired=paired)
+            result.append(turn)
+        if direction < 0:
+            result.reverse()
+    return result
 
 
 def ordered_turns(turns, provider):
@@ -21,6 +131,19 @@ def ordered_turns(turns, provider):
 
 def _title(origin):
     return " ".join(unquote(origin["title"] or "").split()) or "Untitled conversation"
+
+
+def thread_title(origin: str) -> str:
+    """Return plain title text for indexing. Callers must also check store.ai_text."""
+    from .store import sensitive
+
+    parsed = _ORIGIN.fullmatch(origin)
+    if not parsed or not parsed["title"]:
+        return ""
+    title = unquote(parsed["title"])
+    if sensitive(title) or privileged(title):
+        return ""
+    return " ".join(title.split())
 
 
 def thread_label(origin: str) -> str:
