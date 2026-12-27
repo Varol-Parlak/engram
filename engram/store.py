@@ -14,7 +14,7 @@ from time import monotonic
 from urllib.parse import unquote
 from uuid import uuid4
 
-from . import search
+from . import search, threads
 from .evidence import Exclusions, evidence_id, fingerprint
 
 
@@ -33,6 +33,40 @@ def digest(text):
 def passages(body):
     for match in re.finditer(r"\S[^\r\n]*", body):
         yield match.start(), match[0].rstrip()
+
+
+_LIST_OR_CODE = re.compile(r"(?:[-+*]|\d+[.)])\s|```|~~~|\|")
+
+
+def blocks(body, max_chars=700):
+    """Yield bounded, verbatim paragraphs, keeping Markdown introductions with their content."""
+    if max_chars < 1:
+        raise ValueError("max_chars must be positive")
+    start = None
+    previous = ""
+    end = 0
+    for offset, line in passages(body):
+        if start is not None:
+            blank = body.count("\n", end, offset) > 1 or body.count("\r", end, offset) > 1
+            continuation = (previous.startswith("#") or previous.endswith((":", "?"))
+                            or _LIST_OR_CODE.match(line))
+            if offset + len(line) - start > max_chars or line.startswith("#") or (blank and not continuation):
+                yield start, body[start:end]
+                start = None
+        end = offset + len(line)
+        while end - offset > max_chars:
+            stop = offset + max_chars
+            cut = body.rfind(" ", offset + max_chars // 2, stop + 1)
+            stop = cut if cut > offset else stop
+            yield offset, body[offset:stop]
+            offset = stop
+            while offset < end and body[offset].isspace():
+                offset += 1
+        if start is None and offset < end:
+            start = offset
+        previous = line
+    if start is not None:
+        yield start, body[start:end]
 
 
 _FTS_LOCK = threading.Lock()
@@ -66,11 +100,18 @@ def _fts_term(token: str, *, prefix: bool = False) -> str:
     return f'"{escaped}"*' if prefix else f'"{escaped}"'
 
 
-def _fts_query(query_words: dict[str, set[str]], query_concepts: dict[int, float]) -> str:
-    clauses = []
-    for word, forms in query_words.items():
-        stem = min(forms, key=len)
-        clauses.append(_fts_term(stem, prefix=True) if len(stem) >= 4 else _fts_term(word))
+def _fts_stem(forms):
+    # "policies" produces both "polici" and "policy". Search their common
+    # prefix in either direction, then validate the forms during re-ranking.
+    prefixes = (form[:-1] if len(form) >= 3 and form.endswith("y") else form for form in forms)
+    stem = min(prefixes, key=lambda form: (len(form), form))
+    return _fts_term(stem, prefix=len(stem) >= 3 or stem == "ev" or stem not in forms)
+
+
+def _fts_query(query_words: dict[str, set[str]], query_concepts: dict[int, float], *, require_all=False) -> str:
+    clauses = list(dict.fromkeys(_fts_stem(forms) for forms in query_words.values()))
+    if require_all:
+        return " AND ".join(clauses)
     for concept_id in query_concepts:
         for alias in search._CONCEPTS[concept_id]:
             parts = alias.split()
@@ -99,26 +140,31 @@ class _FtsPassageIndex:
         try:
             self.db.execute(
                 "CREATE VIRTUAL TABLE passages USING fts5("
-                "rid UNINDEXED, off UNINDEXED, ord UNINDEXED, written UNINDEXED, raw UNINDEXED, norm, "
+                "rid UNINDEXED, off UNINDEXED, ord UNINDEXED, written UNINDEXED, raw UNINDEXED, norm, title, "
                 "tokenize='unicode61 remove_diacritics 2')"
             )
             hidden = store.history_sources()
+            exclusions = store._exclusions()
             rows = store.db.execute(
-                "SELECT id, source_id, written, body FROM revisions ORDER BY written DESC, rowid DESC"
+                "SELECT id, source_id, written, body, origin FROM revisions ORDER BY written DESC, rowid DESC"
             )
 
             def entries():
-                order = 0
-                for rid, sid, written, body in rows:
+                self.total_docs = 0
+                for rid, sid, written, body, origin in rows:
                     if sid in hidden:
                         continue
                     day = written[:10]
-                    for offset, line in passages(body):
-                        yield (rid, offset, order, day, line, _fts_norm(line))
-                        order += 1
+                    # Index the title portion of the label, omitting generic "Turn N" tokens.
+                    title = threads.thread_title(origin)
+                    if title and (sensitive(origin) or any(exclusions.copied(title))):
+                        title = ""
+                    for offset, raw in blocks(body):
+                        yield (rid, offset, self.total_docs, day, raw, _fts_norm(raw), _fts_norm(title))
+                        self.total_docs += 1
 
             self.db.executemany(
-                "INSERT INTO passages(rid, off, ord, written, raw, norm) VALUES (?,?,?,?,?,?)",
+                "INSERT INTO passages(rid, off, ord, written, raw, norm, title) VALUES (?,?,?,?,?,?,?)",
                 entries(),
             )
         except BaseException:
@@ -129,6 +175,17 @@ class _FtsPassageIndex:
         with self.lock:
             self.db.close()
 
+    def idf_weights(self, query_words):
+        if len(query_words) < 2:
+            return {word: 1.0 for word in query_words}
+
+        def frequency(word):
+            expr = _fts_stem(query_words[word])
+            return self.db.execute("SELECT count(*) FROM passages WHERE passages MATCH ?", (expr,)).fetchone()[0]
+
+        with self.lock:
+            return search.idf_weights(query_words, frequency, self.total_docs)
+
     def candidates(self, fts_expr: str, *, since: str = "", until: str = "", limit: int | None = None):
         clauses = ["passages MATCH ?"]
         params: list = [fts_expr]
@@ -138,7 +195,8 @@ class _FtsPassageIndex:
         if until:
             clauses.append("written <= ?")
             params.append(until)
-        sql = f"SELECT rid, off, ord, raw FROM passages WHERE {' AND '.join(clauses)} ORDER BY bm25(passages), ord"
+        sql = (f"SELECT rid, off, ord, raw, title FROM passages WHERE {' AND '.join(clauses)} "
+               "ORDER BY bm25(passages, 0, 0, 0, 0, 0, 1.0, 0.45), ord")
         if limit is not None:
             sql += " LIMIT ?"
             params.append(limit)
@@ -326,6 +384,7 @@ class Store:
             self.db.execute("PRAGMA trusted_schema=OFF")
             self.db.execute("PRAGMA secure_delete=ON")
             migrated = _upgrade(self.db, self.path)
+            self.db.execute("CREATE INDEX IF NOT EXISTS by_origin ON revisions(origin)")
             if migrated:
                 from .intelligence import discard
                 try:
@@ -744,6 +803,12 @@ class Store:
                 self.locations[key] = row["id"], offset, text
         self.index = index
 
+    def idf_weights(self, query):
+        words, _ = search._query_features(query, False)
+        if len(words) < 2:
+            return {word: 1.0 for word in words}
+        return self._fts_index().idf_weights(words)
+
     def find(self, query="", *, source="", since="", until="", ids=None, limit=200):
         query = query.strip()
         if not query:
@@ -791,10 +856,21 @@ class Store:
             if not fts_expr:
                 return []
             fts = self._fts_index()
-            cap = max(limit * 4, 600) if limit else None
-            raw_candidates = fts.candidates(
-                fts_expr, since=since, until=until, limit=(cap if ids is None and not source else None)
-            )
+            idf = fts.idf_weights(query_words)
+            cap = max(limit * 12, 2000) if limit and ids is None and not source else None
+            # Reserve space for multi-term hits before backfilling from the broad
+            # query. The same block can occur in both result sets.
+            raw_candidates = {}
+            expressions = [fts_expr]
+            if len(query_words) >= 2:
+                expressions.insert(0, _fts_query(query_words, {}, require_all=True))
+            for expr in expressions:
+                for hit in fts.candidates(expr, since=since, until=until, limit=cap):
+                    raw_candidates[hit[2]] = hit
+                    if cap and len(raw_candidates) >= cap:
+                        break
+                if cap and len(raw_candidates) >= cap:
+                    break
             rows = {}
             scored = []
             source_cf = source.casefold()
@@ -810,25 +886,40 @@ class Store:
                 return rows[rid]
 
             has_concepts = bool(query_concepts)
-            for rid, offset, order, raw in raw_candidates:
+
+            def relevance(text):
+                return search._score(query_words, query_concepts, search._passage_features(text, has_concepts), idf)
+
+            title_scores = {"": 0}
+            for rid, offset, order, raw, title in raw_candidates.values():
                 if ids is not None and rid not in ids:
                     continue
                 if source_cf and not fetch_row(rid):
                     continue
-                passage = search._passage_features(raw, has_concepts)
-                relevance = search._score(query_words, query_concepts, passage)
-                if relevance > 0:
-                    scored.append((-relevance, order, rid, offset, raw))
-                    if cap is not None and len(scored) >= cap:
-                        break
+                if title not in title_scores:
+                    title_scores[title] = relevance(title)
+                body_score = relevance(raw)
+                # Favor matches spanning both the thread subject and this turn.
+                strength = body_score + (0.6 if body_score else 0.45) * title_scores[title]
+                if strength > 0:
+                    scored.append((-strength, order, rid, offset, raw))
             scored.sort()
             results = []
             for _, _, rid, offset, passage in scored:
                 row = fetch_row(rid)
-                if row:
-                    results.append(dict(row, offset=offset, passage=passage))
+                if not row:
+                    continue
+                # Single-keyword searches in plain files still highlight each
+                # matching line. Chat, Markdown and multi-term hits keep context.
+                hits = [(0, passage)]
+                if (len(query_words) == 1 and "\n" in passage
+                        and not threads.thread_key(row["origin"])
+                        and not re.search(r"(?m)^\s*(?:#|[-*+] |\d+[.)] |```)|[:?]\s*\n", passage)):
+                    hits = [(i, line) for i, line in passages(passage) if relevance(line)] or hits
+                for delta, text in hits:
+                    results.append(dict(row, offset=offset + delta, passage=text))
                     if limit and len(results) >= limit:
-                        break
+                        return results
             return results
         if len(query) >= 3 and query.startswith('"') and query.endswith('"'):
             literal = search.fold(query[1:-1])

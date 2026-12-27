@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from engram.scanner import Scanner
-from engram.store import Store, restore, sensitive
+from engram.store import Store, blocks, restore, sensitive
 
 
 class StoreTests(unittest.TestCase):
@@ -92,6 +92,51 @@ class StoreTests(unittest.TestCase):
         self.store.capture("a", "Bir de • Türkçe\nBir Türkçe de")
         hit, = self.store.find('"bir de • turkce"')
         self.assertEqual(hit["passage"], "Bir de • Türkçe")
+
+    def test_blocks_preserve_markdown_crlf_offsets_and_bound_long_lines(self):
+        markdown = "## Pooling\r\n\r\nUse these defaults:\r\n\r\n- Size 15\r\n- Overflow 5"
+        body = "  Intro.  \r\n\r\n " + markdown + "\r\n\r\n" + "word " * 200 + "Z" * 150
+        chunks = list(blocks(body, max_chars=70))
+        self.assertEqual(chunks[1], (body.index("##"), markdown))
+        for offset, raw in chunks:
+            self.assertLessEqual(len(raw), 70)
+            self.assertEqual(body[offset:offset + len(raw)], raw)
+        self.assertEqual("".join("".join(raw.split()) for _, raw in chunks), "".join(body.split()))
+
+    def test_title_matches_are_ranked_with_body_and_sensitive_titles_are_omitted(self):
+        body = "Uploaded the signed transcript on Tuesday."
+        rid = self.store.capture("chatgpt://conversation/one/Erasmus%20Application%20Documents#turn-6", body)
+        self.store.capture("chatgpt://conversation/two/Another%20Application#turn-3", "Still awaiting transcript.")
+        self.store.capture("claude://conversation/c/password%3Dfernwood#turn-2", "Hello.")
+        self.store.capture("messages://conversation/d/System%3A%20Orchard#turn-1", "Hi.")
+        self.assertFalse(self.store.find("fernwood"))
+        self.assertFalse(self.store.find("orchard"))
+        hit, = self.store.find("Erasmus")
+        self.assertEqual((hit["id"], hit["passage"]), (rid, body))
+        self.assertEqual(self.store.find("Erasmus transcript")[0]["id"], rid)
+        copied = self.store.capture("copy", "Erasmus")
+        self.store.forget_span(copied, 0, len("Erasmus"))
+        self.assertFalse(self.store.find("Erasmus", ids={rid}))
+        self.assertTrue(self.store.find("transcript", ids={rid}))
+
+    def test_fts_finds_inflected_stems_in_both_directions(self):
+        for base, inflected in (("kod", "kodda"), ("rag", "ragda"), ("gpu", "gpuda"),
+                                ("cache", "caching"), ("policy", "policies"), ("embed", "embeddings")):
+            with self.subTest(base=base):
+                a = self.store.capture(base, base)
+                b = self.store.capture(inflected, inflected)
+                self.assertIn(b, {r["id"] for r in self.store.find(base)})
+                self.assertIn(a, {r["id"] for r in self.store.find(inflected)})
+
+    def test_multi_term_and_rare_matches_surface_under_heavy_noise(self):
+        self.store.capture("noise", "model project\n\n" * 2100)
+        rare = self.store.capture("rare", "Orion.")
+        self.assertEqual(self.store.find("model project Orion", limit=1)[0]["id"], rare)
+        self.assertGreater(self.store.idf_weights("model Orion")["orion"], 2)
+        combined = self.store.capture("chatgpt://conversation/a/Orion#turn-2", "The model\nfor this project.")
+        hit, = self.store.find("model project Orion", limit=1)
+        self.assertEqual(hit["id"], combined)
+        self.assertEqual(hit["passage"], "The model\nfor this project.")
 
     def test_changing_approved_parent_keeps_deletion_tracking(self):
         nested = self.root / "nested"

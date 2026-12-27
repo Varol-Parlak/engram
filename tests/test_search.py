@@ -1,6 +1,6 @@
 import unittest
 
-from engram.search import SearchIndex, fold, rank, score
+from engram.search import SearchIndex, fold, idf_weights, rank, score
 
 
 class SearchTests(unittest.TestCase):
@@ -13,6 +13,27 @@ class SearchTests(unittest.TestCase):
         self.assertGreater(score("oyun", "Oyunlarımızda altyazı var.", semantic=False), 0)
         self.assertGreater(score("altyazı", "Altyazıları güncelledim.", semantic=False), 0)
         self.assertEqual(score("oyun", "Oyuncak aldım.", semantic=False), 0)
+
+    def test_english_and_turkish_inflections_are_symmetric(self):
+        pairs = (
+            ("model", "models"), ("box", "boxes"), ("policy", "policies"),
+            ("embedding", "embeddings"), ("embed", "embeddings"), ("configure", "configured"),
+            ("cache", "caching"), ("stop", "stopped"), ("kod", "kodlar"), ("kod", "kodda"),
+            ("rag", "ragda"), ("gpu", "gpuda"), ("api", "apide"), ("ev", "evlerimizde"),
+            ("yaz", "yazıyor"), ("yaz", "yazmış"), ("yaz", "yazdığım"), ("yaz", "yazacağı"),
+        )
+        for base, inflected in pairs:
+            with self.subTest(base=base, inflected=inflected):
+                self.assertEqual(score(base, inflected, semantic=False), 0.6)
+                self.assertEqual(score(inflected, base, semantic=False), 0.6)
+
+    def test_idf_emphasizes_rare_entities_without_lowering_single_word_scores(self):
+        query = "project model orion"
+        frequency = {"project": 99, "model": 95, "orion": 1}
+        weights = idf_weights(query.split(), frequency.get, 100)
+        self.assertLessEqual(weights["orion"], 4)
+        self.assertGreater(score(query, "Orion", idf=weights), score(query, "project model", idf=weights))
+        self.assertEqual(idf_weights(["orion"], frequency, 100), {"orion": 1})
 
     def test_nimbos_demo(self):
         passages = [

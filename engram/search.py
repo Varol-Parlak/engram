@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
-from math import fsum
+from math import fsum, log
 import re
 import unicodedata
 
@@ -21,6 +21,11 @@ _CASE_SUFFIXES = (
 _POSSESSIVE_SUFFIXES = (
     "im", "um", "imiz", "umuz", "iniz", "unuz", "m", "miz", "muz", "si", "su",
 )
+_VERB_SUFFIXES = (
+    "iyor", "uyor", "di", "du", "ti", "tu", "mis", "mus", "mak", "mek",
+    "dik", "duk", "dig", "dug", "acak", "ecek", "acag", "eceg",
+)
+_INNER_SUFFIXES = ("lar", "ler", *_VERB_SUFFIXES)
 
 # Aliases describe a concept in either language. Multiword aliases keep common
 # terms such as "voice" and "assistant" from creating matches on their own.
@@ -119,6 +124,8 @@ def _tokens(text: str) -> tuple[str, ...]:
 
 
 def _strip_suffixes(word: str, suffixes: tuple[str, ...], minimum: int = 4) -> set[str]:
+    if len(word) <= minimum or not word.endswith(suffixes):
+        return set()
     return {
         word[:-len(suffix)]
         for suffix in suffixes
@@ -126,21 +133,30 @@ def _strip_suffixes(word: str, suffixes: tuple[str, ...], minimum: int = 4) -> s
     }
 
 
-def _forms(word: str, minimum: int = 4) -> set[str]:
-    # Try outer case endings before possessive and plural endings. Keeping the
-    # original form and a four-character minimum limits overmatching.
+def _forms(word: str, minimum: int = 3) -> set[str]:
+    # Strip outer Turkish endings first. Allow the short noun "ev" only,
+    # rather than creating two-letter roots for unrelated words.
+    if word.startswith("ev") and minimum == 3:
+        minimum = 2
     forms = {word} | _strip_suffixes(word, ("daki", "deki", "taki", "teki", "ndaki", "ndeki"), minimum)
     forms |= {stem for form in forms for stem in _strip_suffixes(form, _CASE_SUFFIXES, minimum)}
     forms |= {stem for form in forms for stem in _strip_suffixes(form, _POSSESSIVE_SUFFIXES, minimum)}
-    forms |= {stem for form in forms for stem in _strip_suffixes(form, ("lar", "ler"), minimum)}
+    forms |= {stem for form in forms for stem in _strip_suffixes(form, _INNER_SUFFIXES, minimum)}
+
+    # Inflected nouns can themselves be gerunds (embeddings -> embedding -> embed).
+    nouns = {word} | _strip_suffixes(word, ("s", "es"), minimum)
+    forms |= nouns
+    forms |= {stem + "y" for stem in _strip_suffixes(word, ("ies",), minimum - 1)}
+    for noun in nouns:
+        for stem in _strip_suffixes(noun, ("ing", "ed"), max(4, minimum)):
+            forms.update((stem, stem + "e"))
+            if stem[-1] == stem[-2] and stem[-1] not in "aeiou":
+                forms.add(stem[:-1])
     return forms
 
 
-def _concept_forms(word: str) -> set[str]:
-    forms = _forms(word, minimum=3) | _strip_suffixes(word, ("s",), minimum=3)
-    forms |= _strip_suffixes(word, ("inca", "ince", "unca", "unce", "iyor", "uyor", "iyorlar", "uyorlar"))
-    forms |= {stem + "y" for stem in _strip_suffixes(word, ("ies",))}
-    return forms
+def _concept_forms(word: str, forms: set[str]) -> set[str]:
+    return forms | _strip_suffixes(word, ("inca", "ince", "unca", "unce", "iyorlar", "uyorlar"))
 
 
 def _concepts(forms: tuple[set[str], ...]) -> dict[int, int]:
@@ -163,7 +179,7 @@ def _query_features(query: str, semantic: bool) -> tuple[dict[str, set[str]], di
     if not semantic:
         return words, {}
 
-    forms = tuple(map(_concept_forms, tokens))
+    forms = tuple(_concept_forms(word, words[word] if word in words else _forms(word)) for word in tokens)
     concepts = {concept: 0.8 + 0.2 * (length - 1) for concept, length in _concepts(forms).items()}
     if "for" in tokens:
         # In "feature for project", the feature is the main search intent.
@@ -183,25 +199,39 @@ class _Passage:
 def _passage_features(text: str, semantic: bool) -> _Passage:
     tokens = _tokens(text)
     words = set(tokens) - _STOP_WORDS
-    forms = {form for word in words for form in _forms(word)}
-    concepts = set(_concepts(tuple(map(_concept_forms, tokens)))) if semantic else set()
+    by_word = {word: _forms(word) for word in set(tokens)}
+    forms = {form for word in words for form in by_word[word]}
+    concepts = set()
+    if semantic:
+        aliases = {word: _concept_forms(word, forms) for word, forms in by_word.items()}
+        concepts = set(_concepts(tuple(aliases[word] for word in tokens)))
     return _Passage(words, forms, concepts)
 
 
-def _score(query_words: dict[str, set[str]], query_concepts: dict[int, float], passage: _Passage) -> float:
+def idf_weights(query_words, df_lookup, total_docs: int) -> dict[str, float]:
+    """Scale the most common query term to one, bounding the influence of rare names."""
+    df = df_lookup if callable(df_lookup) else lambda word: df_lookup.get(word, 0)
+    weights = {word: 1.0 + log((total_docs + 1) / (df(word) + 1)) for word in query_words}
+    base = min(weights.values(), default=1.0)
+    return {word: min(4.0, weight / base) for word, weight in weights.items()}
+
+
+def _score(query_words: dict[str, set[str]], query_concepts: dict[int, float], passage: _Passage,
+           idf: dict[str, float] | None = None) -> float:
+    weights = idf or {}
     lexical_score = fsum(
-        1.0 if word in passage.words else 0.6 if forms & passage.forms else 0.0
+        weights.get(word, 1.0) * (1.0 if word in passage.words else 0.6 if forms & passage.forms else 0.0)
         for word, forms in query_words.items()
     )
     return lexical_score + fsum(query_concepts[concept] for concept in query_concepts.keys() & passage.concepts)
 
 
-def score(query: str, text: str, *, semantic: bool = True) -> float:
+def score(query: str, text: str, *, semantic: bool = True, idf: dict[str, float] | None = None) -> float:
     """Return the strength of lexical and optional bilingual concept matches."""
     query_words, query_concepts = _query_features(query, semantic)
     if not query_words and not query_concepts:
         return 0.0
-    return _score(query_words, query_concepts, _passage_features(text, bool(query_concepts)))
+    return _score(query_words, query_concepts, _passage_features(text, bool(query_concepts)), idf)
 
 
 def rank(query: str, passages: list[str], *, semantic: bool = True) -> list[int]:
