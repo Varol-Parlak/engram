@@ -183,6 +183,10 @@ class Evidence:
             if similarity < .46:
                 continue
             if key.startswith("c:"):
+                # A small partial index has a top hit even on unrelated questions.
+                # Only add a second vote for high-confidence contextual matches.
+                if similarity < .70:
+                    continue
                 self.matched_contexts.add(key[2:])
                 for rid in reversed(self.contexts.get(key[2:], ())):
                     yield self.source(rid, 0, limit, limit)

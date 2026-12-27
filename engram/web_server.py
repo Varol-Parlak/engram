@@ -443,6 +443,7 @@ class EngramService:
         # Windows cannot replace a database file while an inference reader holds it open.
         def enter():
             self._ai_readers += 1
+            self.jobs.interrupt_context()
             return self.store.ai_epoch()
 
         def leave():
@@ -1134,6 +1135,7 @@ class EngramService:
             warnings = self.store.db.execute("SELECT COUNT(*) FROM revisions WHERE warning=1").fetchone()[0]
             watching = self.store.get("project_root", "")
             totals = self.queue.totals()
+            contexts = self.queue.context_totals()
             scan, counts = self.queue.rescan_status()
             privacy = self.store.get("privacy_pause")
             ai_paused = bool(self.store.get("background_ai_paused", False))
@@ -1155,6 +1157,8 @@ class EngramService:
                 ai_available=self.store.ai_available(),
                 privacy_pause=privacy,
                 background_ai_paused=ai_paused,
+                context_progress=dict(complete=contexts["complete"], total=sum(contexts.values()),
+                                      failed=contexts["failed"], scanning=self.jobs.context_cursor != 0),
                 ai_waiting=totals["pending"] + totals["running"],
                 ai_failed=totals["failed"],
                 generation_status=self.jobs.generation.state if self.local_ai else "Local AI disabled",

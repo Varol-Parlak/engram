@@ -6,10 +6,10 @@ import sqlite3
 from threading import Event
 from time import monotonic
 
-from . import classifier, intelligence as ai, local_model, observations, policy, preferences, windows
+from . import classifier, contextual, intelligence as ai, local_model, observations, policy, preferences, windows
 from .local_model import ModelError, ModelUnavailable
 from .model_settings import Settings
-from .store import Store
+from .store import Store, digest
 from .work_queue import PREFERENCES, Claim, StaleClaim, WorkQueue
 
 
@@ -69,6 +69,17 @@ class IndexBatch:
     cancelled: Event = field(default_factory=Event)
 
 
+@dataclass
+class ContextWork:
+    claim: Claim
+    epoch: tuple
+    cancelled: Event = field(default_factory=Event)
+
+
+def _idle():
+    return windows.idle() and not windows.on_battery() and not windows.heavy_load()
+
+
 class LocalJobs:
     """One background inference at a time. Only the DB thread claims and commits work."""
 
@@ -83,9 +94,17 @@ class LocalJobs:
         self.embedding = Backend()
         self.continuation = self.active = None
         self.next_queue_check = 0
+        self.context_cursor = None
+        self.next_context = 0
+
+    def interrupt_context(self):
+        if isinstance(self.active, ContextWork):
+            self.active.cancelled.set()
 
     def invalidate(self, *, reset=False, capture=False):
         self.dirty = True
+        self.context_cursor = None
+        self.interrupt_context()
         self.added_cards.clear()
         self.next_queue_check = 0
         if capture:
@@ -141,7 +160,15 @@ class LocalJobs:
         if work is True:  # An ineligible or invalid record was handled without inference.
             return True
         try:
-            if isinstance(work, IndexBatch):
+            if isinstance(work, ContextWork):
+                with closing(Store.reader(app.db_path)) as reader:
+                    def active():
+                        return (not work.cancelled.is_set() and not app._stop.is_set() and not app.importing
+                                and not app._ai_readers and not self.dirty and _idle()
+                                and reader.ai_epoch() == work.epoch and WorkQueue(reader).is_current(work.claim)
+                                and not reader.get("background_ai_paused", False))
+                    result = contextual.generate(app.db_path, work.claim.revision_id, active=active)
+            elif isinstance(work, IndexBatch):
                 result = ai.index_batch(app.db_path, app.vec_path, work.catalog, work.reconcile,
                                         work.retry, 64, work.epoch, cancelled=work.cancelled,
                                         added_cards=work.added_cards)
@@ -163,7 +190,9 @@ class LocalJobs:
         can_index = not paused and self.embedding.available() and (self.dirty or self.pending or bool(self.added_cards))
         can_classify = self.generation.available() and (
             self.continuation is not None or monotonic() >= self.next_queue_check)
-        if not (can_index or can_classify):
+        can_context = (not paused and not app._ai_readers and self.generation.available()
+                       and self.embedding.available() and monotonic() >= self.next_context)
+        if not (can_index or can_classify or can_context):
             return None
         if (can_index and not self.retry_vectors
                 and (windows.on_battery(below=20) or windows.heavy_load(memory_limit=95))):
@@ -188,6 +217,18 @@ class LocalJobs:
             self.embedding.state = "Indexing"
             app.ai_status = "Nomic · Indexing locally…"
             return self.active
+
+        if can_context and not (self.dirty or self.pending or self.continuation) and _idle():
+            # At most one model job per idle interval. Discover older pages
+            # incrementally, keeping newly captured turns at the front.
+            self.next_context = monotonic() + 2
+            if self.context_cursor != 0:
+                self.context_cursor = self.queue.enroll_contexts(self.context_cursor)
+            claim = self.queue.claim_context()
+            if claim:
+                self.active = ContextWork(claim, app.store.ai_epoch())
+                self.generation.state = "Adding conversation context"
+                return self.active
 
     def _classification(self, manual_only, *, indexing=False):
         app = self.app
@@ -237,6 +278,24 @@ class LocalJobs:
         self.active = None
         stale = work.cancelled.is_set() or app._stop.is_set() or not store.ai_available()
         paused = store.get("background_ai_paused", False)
+        if isinstance(work, ContextWork):
+            claim = work.claim
+            self.generation.ready()
+            if not self.queue.is_current(claim):
+                return
+            if stale or paused or work.epoch != store.ai_epoch() or isinstance(result, ValueError):
+                self._defer(claim)
+            elif isinstance(result, Exception):
+                unavailable = isinstance(result, ModelUnavailable)
+                self.queue.defer(claim, "Context unavailable", 30, temporary_failure=not unavailable)
+                if unavailable:
+                    self.generation.failed()
+            else:
+                with store.db:
+                    # Remember the input version of unresolved turns, without storing their text.
+                    reason = "" if result else digest(contextual.provenance(contextual.inputs(store, claim.revision_id)))
+                    self.queue._change(store.db, claim, "complete", reason)
+            return
         if isinstance(work, IndexBatch):
             if stale or paused or work.epoch != store.ai_epoch():
                 self.dirty = True

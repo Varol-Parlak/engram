@@ -351,3 +351,18 @@ def set_startup(enabled: bool) -> None:
                 winreg.DeleteValue(key, "Engram")
         except FileNotFoundError:
             pass
+
+
+def idle(seconds=60):
+    """User input time and GetTickCount are wrapping, unsigned millisecond ticks."""
+    if sys.platform != "win32":
+        return False
+
+    class LastInput(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+    info = LastInput(ctypes.sizeof(LastInput), 0)
+    if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+        return False
+    elapsed = (ctypes.windll.kernel32.GetTickCount() - info.dwTime) & 0xffffffff
+    return elapsed >= seconds * 1000

@@ -10,6 +10,7 @@ from uuid import uuid4
 POLICY_VERSION = 1
 OPERATION = "classify"
 PREFERENCES = "preferences"
+CONTEXT = "contextualize"
 SPEAKERS = ("user", "assistant")
 QUEUE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS ai_rescans (
@@ -90,7 +91,7 @@ class WorkQueue:
     def recover(self):
         with self.db:
             self.db.execute("""UPDATE ai_jobs SET state='pending',token='' WHERE state='running'
-                               AND operation IN (?,?) AND policy=?""", (OPERATION, PREFERENCES, POLICY_VERSION))
+                               AND operation IN (?,?,?) AND policy=?""", (OPERATION, PREFERENCES, CONTEXT, POLICY_VERSION))
             self._finish_rescans(self.db)
 
     def request(self, revision_id):
@@ -105,6 +106,60 @@ class WorkQueue:
                             (revision_id, OPERATION, POLICY_VERSION))
             self._finish_rescans(self.db)
         return True
+
+    def enroll_contexts(self, before=None, limit=64):
+        """Walk latest chat revisions in restartable, newest-first pages."""
+        from . import contextual
+        from .store import digest
+        from .vectors import VectorIndex
+        from contextlib import closing
+
+        rows = self.db.execute("""SELECT r.rowid,r.id FROM revisions r
+            WHERE r.rowid<? AND r.speaker IN ('user','assistant') AND r.origin GLOB '*://conversation/*'
+            AND r.rowid=(SELECT max(rowid) FROM revisions WHERE source_id=r.source_id)
+            ORDER BY r.rowid DESC LIMIT ?""", (before or 2**63-1, limit)).fetchall()
+        sidecar = self.store.path.parent / "vectors.sqlite3"
+        present = set()
+        if sidecar.exists():
+            with closing(VectorIndex(sidecar, readonly=True)) as index:
+                present = {rid for _, rid in rows if index.db.execute(
+                    "SELECT 1 FROM contexts WHERE target=?", (rid,)).fetchone()}
+        with self.db:
+            for _, rid in rows:
+                self.db.execute("""DELETE FROM ai_jobs WHERE operation=? AND revision_id IN (
+                    SELECT id FROM revisions WHERE source_id=(SELECT source_id FROM revisions WHERE id=?) AND id<>?)
+                    """, (CONTEXT, rid, rid))
+                inputs = contextual.inputs(self.store, rid)
+                if not inputs:
+                    self.db.execute("DELETE FROM ai_jobs WHERE revision_id=? AND operation=?", (rid, CONTEXT))
+                    continue
+                fingerprint = digest(contextual.provenance(inputs))
+                old = self.db.execute("""SELECT state,reason FROM ai_jobs
+                    WHERE revision_id=? AND operation=? AND policy=?""", (rid, CONTEXT, POLICY_VERSION)).fetchone()
+                if old:
+                    if old[0] == "running":
+                        continue
+                    if old[0] == "complete" and (rid in present or old[1] == fingerprint):
+                        continue
+                    if old[0] != "complete" and rid not in present:
+                        continue
+                self.db.execute("""INSERT OR REPLACE INTO ai_jobs(revision_id,operation,policy,state)
+                    VALUES (?,?,?,?)""", (rid, CONTEXT, POLICY_VERSION, "complete" if rid in present else "pending"))
+        return rows[-1][0] if len(rows) == limit else 0
+
+    def context_totals(self):
+        return Counter(dict(self.db.execute("""SELECT state,COUNT(*) FROM ai_jobs
+            WHERE operation=? AND policy=? GROUP BY state""", (CONTEXT, POLICY_VERSION))))
+
+    def claim_context(self):
+        token = uuid4().hex
+        with self.db:
+            row = self.db.execute("""UPDATE ai_jobs SET state='running',token=?
+                WHERE rowid=(SELECT j.rowid FROM ai_jobs j JOIN revisions r ON r.id=j.revision_id
+                WHERE j.operation=? AND j.policy=? AND j.state='pending' AND j.ready<=?
+                ORDER BY r.rowid DESC LIMIT 1) RETURNING revision_id,attempts""",
+                (token, CONTEXT, POLICY_VERSION, time())).fetchone()
+        return Claim(row[0], token, row[1], False, None, CONTEXT) if row else None
 
     def claim(self, *, manual_only=False):
         token = uuid4().hex
@@ -151,11 +206,11 @@ class WorkQueue:
     def retry(self, revision_id=None, operation=None):
         with self.db:
             cursor = self.db.execute("""UPDATE ai_jobs SET state='pending',ready=0,attempts=0,reason='',token=''
-               WHERE operation IN (?,?) AND policy=? AND (state='failed' OR (state='pending' AND reason<>''))
+               WHERE operation IN (?,?,?) AND policy=? AND (state='failed' OR (state='pending' AND reason<>''))
                AND (rescan_id IS NULL OR EXISTS (SELECT 1 FROM ai_rescans s WHERE s.id=ai_jobs.rescan_id
                     AND s.state IN ('active','paused')))
                AND (? IS NULL OR revision_id=?) AND (? IS NULL OR operation=?)""",
-                (OPERATION, PREFERENCES, POLICY_VERSION, revision_id, revision_id, operation, operation))
+                (OPERATION, PREFERENCES, CONTEXT, POLICY_VERSION, revision_id, revision_id, operation, operation))
         return cursor.rowcount
 
     def totals(self):
@@ -165,8 +220,8 @@ class WorkQueue:
     def failures(self, limit=100):
         return self.db.execute("""SELECT j.revision_id,s.path,j.reason,j.operation FROM ai_jobs j
             JOIN revisions r ON r.id=j.revision_id JOIN sources s ON s.id=r.source_id
-            WHERE j.operation IN (?,?) AND j.policy=? AND j.state='failed'
-            ORDER BY r.rowid LIMIT ?""", (OPERATION, PREFERENCES, POLICY_VERSION, limit)).fetchall()
+            WHERE j.operation IN (?,?,?) AND j.policy=? AND j.state='failed'
+            ORDER BY r.rowid LIMIT ?""", (OPERATION, PREFERENCES, CONTEXT, POLICY_VERSION, limit)).fetchall()
 
     def historical(self, library, *, source="", project=None, since="", until=""):
         """Return revision IDs and a bounded local text sample for the preview."""

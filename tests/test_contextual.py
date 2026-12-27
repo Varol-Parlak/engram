@@ -58,6 +58,25 @@ class ContextTests(unittest.TestCase):
         self.assertFalse(contextual.generate(self.path, self.reply))
         self.embed.assert_not_called()
 
+    def test_queue_restart_resumes_without_repeating_completed_turns(self):
+        from engram.work_queue import WorkQueue
+        queue = WorkQueue(self.store)
+        queue.enroll_contexts()
+        done = queue.claim_context()
+        self.assertTrue(contextual.generate(self.path, done.revision_id))
+        with self.store.db:
+            queue.complete(self.store.db, done)
+        running = queue.claim_context()
+        self.assertIsNotNone(running)
+        with closing(Store(self.path)) as reopened:
+            resumed = WorkQueue(reopened)
+            resumed.recover()
+            resumed.enroll_contexts()
+            self.assertEqual(resumed.context_totals()["complete"], 1)
+            self.assertEqual(resumed.claim_context().revision_id, running.revision_id)
+            self.assertFalse(resumed.is_current(running))
+        self.assertTrue(self.hits())
+
     def test_stale_work_never_embeds(self):
         def change(*args, **kwargs):
             self.turn(1, "", "Try painting?")

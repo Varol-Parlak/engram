@@ -40,6 +40,7 @@ class WebJobsTests(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name) / "app"
+        self.idle = self.enterContext(patch("engram.windows.idle", return_value=False))
         self.battery = self.enterContext(patch("engram.windows.on_battery", return_value=False))
         self.load = self.enterContext(patch("engram.windows.heavy_load", return_value=False))
         self.embed = self.enterContext(patch.object(local_model, "embed", side_effect=lambda texts, **kw: [[1., 0.]] * len(texts)))
@@ -58,6 +59,53 @@ class WebJobsTests(unittest.TestCase):
             if not self.app.jobs.step():
                 return
         self.fail("Local AI did not drain its queue")
+
+    def test_context_backfill_yields_to_readers_new_capture_and_privacy(self):
+        app = self.app
+        def add(number):
+            def save():
+                rid = app.store.capture(f"messages://conversation/idle#turn-{number}", f"Turn {number}.")
+                app.store.set("index_chats_only", True)
+                app._sync_chats()
+                app.jobs.invalidate(capture=True)
+                return rid
+            return app._run(save)
+
+        first, second = add(1), add(2)
+        self.drain()
+        self.assertFalse(app.get_status()["context_progress"]["total"])
+        self.idle.return_value = True
+        self.load.return_value = True
+        self.assertFalse(app.jobs.step())
+        self.load.return_value = False
+        with app._ai_reader():
+            self.assertFalse(app.jobs.step())
+        self.chat.return_value = {"description": "An eligible description."}
+        app.jobs.next_context = 0
+        self.assertTrue(app.jobs.step())
+        self.assertEqual(app.get_status()["context_progress"]["complete"], 1)
+        add(3)
+        app.jobs.next_context = 0
+        self.assertTrue(app.jobs.step())  # New original embeddings first.
+        self.assertEqual(self.chat.call_count, 1)
+        entered, release = Event(), Event()
+
+        def delayed(*args, **kw):
+            entered.set()
+            release.wait(5)
+            return {"description": "Stale."}
+
+        self.chat.side_effect = delayed
+        with ThreadPoolExecutor() as pool:
+            future = pool.submit(app.jobs.step)
+            self.assertTrue(entered.wait(3))
+            with app._ai_reader():
+                self.assertTrue(app.jobs.active.cancelled.is_set())
+                app._run(lambda: app.store.forget_span(first, 0, 7))
+                release.set()
+                future.result(timeout=5)
+        self.assertFalse(app._run(lambda: app.queue.context_totals()["running"]))
+        self.assertTrue(app._run(lambda: app.store.ai_segments(second)))
 
     def test_worker_consumes_manual_http_request_while_paused_and_on_battery(self):
         self.battery.return_value = True

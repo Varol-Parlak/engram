@@ -1550,6 +1550,7 @@
               <div class="kv-row"><span class="kv-key">Embeddings</span><span class="kv-val">${esc(data.ai_status)}</span></div>
               ${Number.isFinite(data.index_progress) ? `<progress value="${data.index_progress}" max="100" aria-label="Indexing progress"></progress>` : ""}
               <div class="kv-row"><span class="kv-key">Analysis</span><span class="kv-val">${esc(data.generation_status)}</span></div>
+              ${data.context_progress ? `<div class="kv-row"><span class="kv-key">Conversation context</span><span class="kv-val">${data.context_progress.complete}/${data.context_progress.total} processed · ${data.context_progress.failed} failed${data.context_progress.scanning ? " · Discovering turns" : ""}</span></div>` : ""}
               <div class="kv-row"><span class="kv-key">Background analysis</span><span class="kv-val">${data.ai_waiting} pending · ${data.ai_failed} failed</span></div>
               <div class="kv-row"><span class="kv-key">Auto-organize</span><span class="kv-val">${state.meta.organizing ? "On" : "Off"} · ${state.meta.review_count} need review</span></div>
               ${data.rescan ? `<div class="kv-row"><span class="kv-key">Historical pass</span><span class="kv-val">${esc(data.rescan.state)} · ${data.rescan.complete}/${data.rescan.total}</span></div>` : ""}

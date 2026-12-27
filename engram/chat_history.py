@@ -18,7 +18,7 @@ def sync_chat_jobs(store):
     with store.db as db:
         if store.get("index_chats_only", False):
             db.execute("""UPDATE ai_jobs SET state='cancelled',reason='Index only',token=''
-                WHERE manual=0 AND state IN ('pending','running','failed')
+                WHERE manual=0 AND operation<>'contextualize' AND state IN ('pending','running','failed')
                 AND revision_id IN (SELECT id FROM revisions WHERE origin GLOB 'gemini://*'
                     OR origin GLOB 'chatgpt://conversation/*' OR origin GLOB 'claude://conversation/*'
                     OR origin GLOB 'messages://conversation/*')""")

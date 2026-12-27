@@ -323,7 +323,7 @@ _AUDIT = {"type": "object", "additionalProperties": False,
           "required": ["keep", "difference", "missing", "qualified"], "properties": {
               "qualified": {"type": "array", "items": {"type": "integer"}, "maxItems": _MAX_CLAIMS},
               "keep": {"type": "array", "items": {"type": "integer"}, "maxItems": _MAX_CLAIMS},
-              "difference": {"type": "boolean"}, "missing": {"type": "string"}}}
+              "difference": {"type": "boolean"}, "missing": {"type": "string", "maxLength": 100}}}
 _AMOUNT = re.compile(r"(?<![\w.,])(-?\d+(?:[.,]\d+)?)\s*([^\W\d_]+|%)?", re.UNICODE)
 
 
