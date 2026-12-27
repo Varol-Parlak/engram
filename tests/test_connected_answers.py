@@ -12,6 +12,7 @@ from engram.store import Store
 
 class ConnectedTests(TestCase):
     def setUp(self):
+        self.translate = self.enterContext(patch("engram.answer_model.translated_query", return_value=""))
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)

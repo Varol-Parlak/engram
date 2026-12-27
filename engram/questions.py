@@ -5,11 +5,11 @@ from datetime import date, timedelta
 import re
 import sqlite3
 
-from . import answer_model, ask_retrieval, intelligence, local_model, model_settings
+from . import answer_model, ask_retrieval, chat_history, intelligence, local_model, model_settings
 from .library import Library
 from .local_model import ModelError
 from .store import Store
-from .search import fold
+from .search import fold, score
 
 
 _CONTEXT_ERROR = "The model context is too small. Shorten the question or increase the context size."
@@ -58,29 +58,50 @@ def _merge_semantic(primary, secondary):
     return merged
 
 
-def _semantic_hits(path, question, followups, settings, cancelled, store):
-    # Nomic has a shorter context than the chat model. Keep the latest request
-    # and its topic in the search query without clipping the actual question.
-    query = "\n".join((question, *followups))
+def _semantic_hits(path, query, store):
+    # Nomic has a shorter context than the chat model. Clip only the embedding input.
+    if not path.is_file():
+        return []
     while model_settings.estimate_tokens(query) > _NOMIC_QUERY_BUDGET:
         query = answer_model._clip_history(query, len(query) * 3 // 4)
-    epoch = store.ai_epoch()
-    if not store.ai_text(query):
+    if not store.ai_text(query) or not ask_retrieval._safe(query):
         return []
-    hits = intelligence.lookup(path, query, store.path, epoch)
-    if (not hits or hits[0][2] >= 0.67 or (cancelled and cancelled.is_set())
-            or not ask_retrieval._safe(question) or ask_retrieval.is_followup(question)):
-        return hits
-    # A weak first match can mean the source is in the other language. Retry
-    # once, keeping all filters, speaker cues and lexical terms in the original.
     try:
-        translated = answer_model.translated_query(question, settings)
-        if translated and translated != question and store.ai_text(translated) and not (cancelled and cancelled.is_set()):
-            other = intelligence.lookup(path, translated, store.path, epoch)
-            return _merge_semantic(hits, other)
+        return intelligence.lookup(path, query, store.path, store.ai_epoch())
     except (sqlite3.Error, ModelError, OSError):
-        pass
-    return hits
+        return []  # Both languages can still use lexical search.
+
+
+def _needs_translation(query, sources, hits):
+    """Measure confidence on distinct in-scope records, ignoring weak or repetitive chunks."""
+    if hits and max(hit[2] for hit in hits) < 0.76:
+        return True
+    terms = ask_retrieval._terms(query)
+    target = max(1.0, 0.6 * score(terms, terms, semantic=False))
+    strong_vectors = {key for key, _, similarity in hits if similarity >= 0.55}
+    strong = set()
+    for row in sources:
+        key = ("r:" + row["revision_id"] if row["revision_id"] else
+               "i:" + row["item_id"] if row["item_id"] else "p:" + row["project_id"])
+        if hits and key not in strong_vectors:
+            continue
+        if score(terms, row["text"], semantic=False) >= target:
+            strong.add(key)
+            if len(strong) >= 3:
+                return False
+    return True
+
+
+def _translation(query, settings, store):
+    if not ask_retrieval._safe(query) or not store.ai_text(query):
+        return ""
+    try:
+        alt = answer_model.translated_query(query, settings)
+    except (sqlite3.Error, ModelError, OSError):
+        return ""
+    if alt and fold(alt) != fold(query) and ask_retrieval._safe(alt) and store.ai_text(alt):
+        return alt
+    return ""
 
 
 def respond(database, question, project=None, since="", until="", history=(), cancelled=None):
@@ -136,20 +157,39 @@ def _respond(database, question, project, since, until, history, cancelled):
         except answer_model.ContextLimit:
             return result(_CONTEXT_ERROR)
         path = database.parent / "vectors.sqlite3"
-        hits = []
-        if path.is_file():
-            try:
-                hits = _semantic_hits(path, question, plan.followups, settings, cancelled, store)
-            except (sqlite3.Error, ModelError, OSError):
-                pass  # Lexical search remains available without the sidecar.
+        hits = _semantic_hits(path, "\n".join((question, *plan.followups)), store)
         if cancelled and cancelled.is_set():
             return result()
+        scope = dict(project=project, since=since, until=until)
+        options = dict(**scope, followups=plan.followups, excerpt_limit=max(900, plan.room // 3))
         store.db.execute("BEGIN")
         library = Library(store)
         if project and project not in library.projects:
             return result("The selected project is no longer available.")
-        sources = ask_retrieval.retrieve(library, question, project=project, since=since, until=until,
-                                         followups=plan.followups, semantic=hits, excerpt_limit=max(900, plan.room // 3))
+        sources = ask_retrieval.retrieve(library, question, semantic=hits, **options)
+        query = " ".join((question, *plan.followups[-1:]))
+        alt = ""
+        if _needs_translation(query, sources, hits) and not (cancelled and cancelled.is_set()):
+            # Never hold a library read transaction across slow model requests.
+            store.db.rollback()
+            alt = _translation(query, settings, store)
+            if cancelled and cancelled.is_set():
+                return result()
+            if alt:
+                hits = _merge_semantic(hits, _semantic_hits(path, alt, store))
+            store.db.execute("BEGIN")
+            if alt:
+                library = Library(store)
+                sources = ask_retrieval.retrieve(library, question, semantic=hits, alt_query=alt, **options)
+        if cancelled and cancelled.is_set():
+            return result()
+        if not sources:
+            terms = ask_retrieval._terms(" ".join((query, alt)))
+            count = chat_history.matching_history_count(library, terms, **scope)
+            if count:
+                messages = "message is" if count == 1 else "messages are"
+                return result(f"No matching active evidence found ({count} matching {messages} marked "
+                              "'History only' in Conversations — include them in search if you want Ask to cite them).")
     if not sources:
         return result("No matching evidence found. Try a different question or widen the filters.")
     if cancelled and cancelled.is_set():
