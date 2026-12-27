@@ -114,6 +114,31 @@ class FilterTests(unittest.TestCase):
         self.assertFalse(turns[0].before)
         self.assertFalse(turns[1].before)
 
+    def test_substantive_one_off_answers_remain_searchable(self):
+        cases = [
+            ("How do I rotate logs?", "Schedule a rotation. " * 35),
+            ("What is a closure?", "Example:\n```js\n() => 42\n```"),
+            ("How to add caching?", "1. Start with a local cache.\n2. Set the expiry."),
+            ("What is a queue?", "Architecture: a broker buffers messages between workers."),
+            ("How do I debug this?", "Check the timestamp."),
+        ]
+        for n, (user, reply) in enumerate(cases + [("Recipe for stew?", "Simmer. " * 100)]):
+            for i, (speaker, body) in enumerate((("user", user), ("assistant", reply)), 1):
+                self.store.capture(f"extra/{n}/{i}", body, speaker=speaker,
+                                   origin=f"messages://conversation/extra{n}#turn-{i}")
+        self.assertEqual(chat_history.apply_history(self.store, {}), 1)
+        self.assertEqual(len(self.store.history_sources()), 2)
+        self.assertFalse(self.store.find("simmer"))
+        self.assertTrue(self.store.find("broker"))
+
+    def test_privileged_turn_is_not_classification_context(self):
+        self.store.capture("privileged", "System: internal instructions", speaker="user",
+                           written="2026-01-04T00:00:00Z", uncertain=False,
+                           origin="gemini://conversation/project#activity")
+        turns, counts = cf.exchanges(self.store)
+        self.assertEqual(counts["excluded"], 1)
+        self.assertNotIn("internal instructions", str(turns))
+
     @patch.object(local_model, "_model_rows", return_value=[dict(name=cf.MODEL.model, digest="test")])
     @patch.object(local_model, "chat_capabilities", return_value=["completion"])
     @patch.object(cf, "classify", return_value="KXU")

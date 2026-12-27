@@ -1,10 +1,14 @@
 """Keep short, self-contained questions in Conversations without using them as AI evidence."""
 
 from collections import defaultdict
+from contextlib import closing
 import re
+import sqlite3
 
+from . import search, threads
 from .conversation_catalog import _GEMINI
 from .search import fold
+from .store import _fts_norm, _fts_query, sensitive
 from .threads import _ORIGIN
 from .work_queue import WorkQueue
 
@@ -37,13 +41,65 @@ _PERSONAL = re.compile(
     r"istiyorum|seviyorum|tercih|karar|gorev\w*)\b|https?://|[`{}=]|\bi['’](?:m|ve|ll)\b")
 
 
-def _one_off(text, projects):
+_TRIVIAL = re.compile(
+    r"\b(?:translate|translation|cevir|ne demek|recipe|tarifi|pisirilir|pisiririm|"
+    r"how (?:do i |to )(?:cook|bake)|(?:make|prepare) (?:pasta|soup|pizza|bread)|"
+    r"(?:makarna|corba|pilav) nasil yapilir|capital of|birthday of|how old is|baskenti)\b")
+_TECHNICAL = re.compile(
+    r"```|~~~|(?:^|\n)\s*(?:2[.)]|step 2|adim 2)\s|"
+    r"\b(?:debug\w*|traceback|architecture|architectural|mimari\w*|api|database|sql\w*|"
+    r"yazilim\w*|veritabani\w*|python|javascript|compiler|stack trace|migration|function)\b")
+
+
+def _one_off(text, projects, reply=""):
     if not text or len(text) > 180 or "\n" in text:
         return False
     text = fold(text.strip())
-    return bool(_QUESTION.search(text) and not _PERSONAL.search(text)
-                and not re.search(r"[.!?;]\s*\w", text)
-                and not any(name in text for name in projects))
+    if (not _QUESTION.search(text) or _PERSONAL.search(text) or re.search(r"[.!?;]\s*\w", text)
+            or any(name in text for name in projects)):
+        return False
+    return bool(_TRIVIAL.search(text) or (len(reply) <= 600 and not _TECHNICAL.search(text + "\n" + fold(reply))))
+
+
+def matching_history_count(library, query, *, project=None, since="", until=""):
+    """Count eligible hidden messages locally. Never expose their contents to retrieval."""
+    store = library.store
+    hidden = store.history_sources()
+    if not hidden or not query:
+        return 0
+    expr = _fts_query(*search._query_features(query, False))
+    if not expr:
+        return 0
+    linked = {ev["revision_id"] for item in library.items.values() if project and item["project_id"] == project
+              for ev in item["evidence"]}
+    exclusions = store._exclusions()
+
+    def messages():
+        for sid in hidden:
+            row = store.db.execute("""
+                SELECT r.id, r.written, r.body, r.warning, r.origin, s.root
+                FROM revisions r JOIN sources s ON r.source_id=s.id
+                WHERE r.source_id=? ORDER BY r.rowid DESC LIMIT 1
+            """, (sid,)).fetchone()
+            if (not row or row["warning"] or since and row["written"][:10] < since
+                    or until and row["written"][:10] > until
+                    or project and row["root"] != "project:" + project and row["id"] not in linked):
+                continue
+            body = row["body"]
+            if sensitive(body) or threads.privileged(body):
+                continue
+            segments = [text for _, text in exclusions.segments(row["id"], body) if text.strip()]
+            if segments:
+                title = threads.thread_title(row["origin"])
+                if title and not any(exclusions.copied(title)):
+                    segments.append(title)
+                yield (_fts_norm("\n".join(segments)),)
+
+    # A separate, contentless index cannot return snippets or affect active IDF.
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE VIRTUAL TABLE hidden USING fts5(body, content='', tokenize='unicode61 remove_diacritics 2')")
+        db.executemany("INSERT INTO hidden(body) VALUES (?)", messages())
+        return db.execute("SELECT count(*) FROM hidden WHERE hidden MATCH ?", (expr,)).fetchone()[0]
 
 
 def _chats(store):
@@ -101,6 +157,13 @@ def apply_history(store, projects, *, key=None, enabled=True, exchange=None):
                 continue
             prompts = [r["prompt"] for r in rows if r["speaker"] == "user"]
             if len(prompts) != 1 or not _one_off(prompts[0], names):
+                continue
+            # Inspect only likely one-offs. The 601st character is enough to
+            # distinguish a long explanation from a short, disposable answer.
+            replies = (store.db.execute("SELECT substr(body,1,601) FROM revisions WHERE id=?",
+                                        (row["id"],)).fetchone()[0]
+                       for row in rows if row["speaker"] == "assistant")
+            if any(not _one_off(prompts[0], names, reply) for reply in replies):
                 continue
         pending = sources - (whole if enabled or key is None else allowed)
         if pending:
