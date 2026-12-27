@@ -6,6 +6,7 @@ from contextvars import ContextVar
 import json
 import math
 import re
+from time import monotonic
 
 from . import model_settings
 from .interpret import (
@@ -16,6 +17,22 @@ from .interpret import (
 
 EMBED_MODEL = "nomic-embed-text:latest"
 _allowed = ContextVar("allowed_request", default=None)
+
+
+_deadline = ContextVar("model_deadline", default=None)
+_capabilities = ContextVar("request_capabilities", default=None)
+
+
+@contextmanager
+def deadline(end):
+    token = _deadline.set(min(_deadline.get() or end, end))
+    cache = _capabilities.set({}) if _capabilities.get() is None else None
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
+        if cache is not None:
+            _capabilities.reset(cache)
 
 
 @contextmanager
@@ -140,7 +157,11 @@ def model_status(model) -> tuple[str, bool]:
 
 def _post(endpoint: str, payload: dict, *, timeout: int) -> dict:
     guard = _allowed.get()
-    if guard and endpoint in ("/api/chat", "/api/embed") and not guard():
+    if _deadline.get() is not None:
+        timeout = min(timeout, _deadline.get() - monotonic())
+        if timeout <= 0:
+            raise ModelUnavailable("Ask time budget exhausted.")
+    if guard and not guard():
         raise ModelUnavailable("AI settings or evidence changed.")
     try:
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
@@ -162,7 +183,13 @@ def chat_capabilities(model, timeout=10):
 
 def chat(settings, system, content, predict, *, schema=None, think=False, timeout=120, **options):
     """Run one local request. An optional draft may be unavailable or incomplete."""
-    capabilities = chat_capabilities(settings.model)
+    cache = _capabilities.get()
+    if cache is not None and settings.model in cache:
+        capabilities = cache[settings.model]
+    else:
+        capabilities = chat_capabilities(settings.model)
+        if cache is not None:
+            cache[settings.model] = capabilities
     if think and "thinking" not in capabilities:
         return ""
     payload = dict(model=settings.model, stream=False, think=think,

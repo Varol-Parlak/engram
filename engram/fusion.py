@@ -248,6 +248,8 @@ class Evidence:
             return True
 
         by_id = {s["revision_id"]: s for s in reversed(ranked)}
+        primary = {s["revision_id"] for s in ranked[:12]}
+        delayed = []
         for source in ranked:
             if not add(source) or not source.get("thread_key") or len(selected) == count:
                 continue
@@ -255,7 +257,13 @@ class Evidence:
             if turns:
                 turn = max(turns, key=lambda t: (t["id"] in by_id, t["direction"] == (-1 if source["speaker"] == "assistant" else 1)))
                 pair = by_id.get(turn["id"]) or self.source(turn["id"], 0, limit, limit)
-                if add(pair):
+                if turn["id"] not in primary and len(selected) > 1:
+                    delayed.append((source, pair))
+                elif add(pair):
                     source["paired_revision_id"] = turn["id"]
                     pair["paired_revision_id"] = source["revision_id"]
+        for source, pair in delayed:
+            if add(pair):
+                source["paired_revision_id"] = pair["revision_id"]
+                pair["paired_revision_id"] = source["revision_id"]
         return selected

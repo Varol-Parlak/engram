@@ -30,7 +30,7 @@ Never treat a user's past question or request as a fact about their projects or 
 Address the user directly as 'you'/'your' (never 'the user').
 
 Return JSON claims with numeric source ID, verbatim quote and brief text without citation markers.
-If no passage gives the requested fact, return {"claims": []}.
+If the question itself is ambiguous, the alternatives are unknown, or no passage gives the requested fact, return {"claims": []}.
 For a list, comparison or multi-part question give one claim per requested fact.
 Attribute conflicting versions of the same fact separately.
 For a single detail select only the best answer and END the array immediately."""
@@ -153,7 +153,8 @@ unit for each input. The program computes the result. Do not calculate or combin
 In the text field, ALWAYS copy place names, product names and technical identifiers
 exactly from the quote in their original language. Do not translate or rename them.
 For example, if the source gives a meeting place in another language, write
-"You will meet at <original place name>" or "<orijinal yer adı> konumunda buluşacaksınız"."""
+"You will meet at <original place name>" or "<orijinal yer adı> konumunda buluşacaksınız".
+When using evidence in another language, reply with just the exact short answer span in the original language."""
 
 
 def prepare(question, history, settings):
@@ -295,7 +296,8 @@ def answer(question, sources, history, settings=model_settings.DEFAULT, *, plan=
 
 
 _CHECK = """Which claims directly ANSWER the question and follow from the cited evidence?
-An accurate quote can answer the wrong question. Check the requested object before checking
+Reject unresolved pronouns, unspecified alternatives and answers to a different condition.
+A discarded trial does not establish a future plan. An accurate quote can answer the wrong question. Check the requested object before checking
 the value. For example, the color of a coat cannot answer a question about the color of a hat.
 If a question asks for a type of X, citing an alternative Y is not an answer. Return keep=[]
 if the specific detail is missing. Otherwise return the supported answer index numbers in keep.

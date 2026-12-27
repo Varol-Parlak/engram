@@ -13,7 +13,7 @@ def run(live=False):
     claim = dict(text="The Cedar greenhouse will have a copper roof.", quote="a copper roof", source=1)
     with TemporaryDirectory() as work, patch("engram.windows.on_battery", return_value=True), (
         nullcontext() if live else patch("engram.questions.answer_model.answer", return_value=[claim])
-    ):
+    ), (nullcontext() if live else patch("engram.local_model.chat", return_value={})):
         with EngramWebServer(Path(work), background=False) as server:
             app = server.service
             rid = app._run(lambda: app.store.capture("idea.md", text))

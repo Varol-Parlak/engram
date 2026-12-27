@@ -1,5 +1,9 @@
 """Read-only local question answering. No conversations or answers are persisted."""
 from contextlib import closing
+from dataclasses import replace
+from time import monotonic
+from . import fusion, query_planner
+from .threads import adjacent_turns
 from calendar import monthrange
 from datetime import date, timedelta
 import re
@@ -11,6 +15,12 @@ from .local_model import ModelError
 from .store import Store
 from .search import fold, score
 
+
+# Baseline warm answers took ~4s, cold start ~13s. Leave two warm calls
+# for generation and verification even if search is slow.
+BUDGET = 30
+RESERVE = 8
+MAX_ROUNDS = 2
 
 _CONTEXT_ERROR = "The model context is too small. Shorten the question or increase the context size."
 _NOMIC_QUERY_BUDGET = 1700  # Leave room for the prefix and estimation error in Nomic's 2048 tokens.
@@ -118,14 +128,15 @@ def respond(database, question, project=None, since="", until="", history=(), ca
             return result("AI is paused or this question includes excluded text.")
         history = [(q, a) for q, a in history if guard.ai_text(q) and guard.ai_text(a)
                    and ask_retrieval._safe(q) and ask_retrieval._safe(a)]
-        with local_model.request_guard(current):
-            response = _respond(database, question, project, since, until, history, cancelled)
+        end = monotonic() + (BUDGET * 2 if settings.think else BUDGET)
+        with local_model.request_guard(current), local_model.deadline(end):
+            response = _respond(database, question, project, since, until, history, current, end)
         if not current():
             return result("The library changed. Ask again to use the current evidence.")
         return response
 
 
-def _respond(database, question, project, since, until, history, cancelled):
+def _respond(database, question, project, since, until, history, current, end):
     question = question.strip()
     if not question:
         return result("Enter a question.")
@@ -138,70 +149,101 @@ def _respond(database, question, project, since, until, history, cancelled):
     except ValueError:
         return result("Check the date range. Use YYYY-MM-DD.")
     history = list(history)[-ask_retrieval.HISTORY_LIMIT:]
-    if not since and not until:
-        today = date.today()
-        since = relative_start(question, today)
-        if not since and ask_retrieval.is_followup(question):
-            for previous, _ in reversed(history):
-                since = relative_start(previous, today)
-                if since or not ask_retrieval.is_followup(previous):
-                    break
-        if since:
-            until = today.isoformat()
-    if cancelled and cancelled.is_set():
-        return result()
     with closing(Store.reader(database)) as store:
         settings = model_settings.Settings.from_store(store)
-        try:
-            plan = answer_model.prepare(question, history, settings)
-        except answer_model.ContextLimit:
-            return result(_CONTEXT_ERROR)
-        path = database.parent / "vectors.sqlite3"
-        hits = _semantic_hits(path, "\n".join((question, *plan.followups)), store)
-        if cancelled and cancelled.is_set():
-            return result()
-        scope = dict(project=project, since=since, until=until)
-        options = dict(**scope, followups=plan.followups, excerpt_limit=max(900, plan.room // 3))
-        store.db.execute("BEGIN")
         library = Library(store)
         if project and project not in library.projects:
             return result("The selected project is no longer available.")
-        sources = ask_retrieval.retrieve(library, question, semantic=hits, **options)
-        query = " ".join((question, *plan.followups[-1:]))
-        alt = ""
-        if _needs_translation(query, sources, hits) and not (cancelled and cancelled.is_set()):
-            # Never hold a library read transaction across slow model requests.
-            store.db.rollback()
-            alt = _translation(query, settings, store)
-            if cancelled and cancelled.is_set():
-                return result()
-            if alt:
-                hits = _merge_semantic(hits, _semantic_hits(path, alt, store))
-            store.db.execute("BEGIN")
-            if alt:
-                library = Library(store)
-                sources = ask_retrieval.retrieve(library, question, semantic=hits, alt_query=alt, **options)
-        if cancelled and cancelled.is_set():
+        try:
+            generation = answer_model.prepare(question, history, settings)
+        except answer_model.ContextLimit:
+            return result(_CONTEXT_ERROR)
+        with local_model.deadline(end - RESERVE):
+            plan = query_planner.plan(library, question, history, settings, today=date.today(),
+                                      project=project, since=since, until=until)
+        if not current():
             return result()
-        if not sources:
-            terms = ask_retrieval._terms(" ".join((query, alt)))
-            count = chat_history.matching_history_count(library, terms, **scope)
-            if count:
-                messages = "message is" if count == 1 else "messages are"
-                return result(f"No matching active evidence found ({count} matching {messages} marked "
-                              "'History only' in Conversations — include them in search if you want Ask to cite them).")
-    if not sources:
+        limit = min(1400, max(900, generation.room // 3))
+        previous, promote, seen = [], [], set()
+        best = None
+        for attempt in range(MAX_ROUNDS):
+            if not current() or (attempt and monotonic() >= end - RESERVE):
+                break
+            evidence = fusion.Evidence(library, plan)
+            try:
+                with local_model.deadline(end - RESERVE):
+                    vectors = evidence.vectors(current)
+            except (sqlite3.Error, ModelError, OSError):
+                vectors = []
+            if not current():
+                return result()
+            store.db.execute("BEGIN")
+            try:
+                ranked = list(evidence.ranked(vectors, limit))
+                pool = [*promote, *ranked, *previous]
+                candidates = evidence.select(pool, limit, 18)
+                sources = candidates[:12]
+            finally:
+                store.db.rollback()
+            if not current():
+                return result()
+            keys = {(r["revision_id"], r["group"], r["text"]) for r in sources}
+            if attempt and not keys - seen:
+                break
+            seen.update(keys)
+            claims = []
+            if sources:
+                try:
+                    claims = answer_model.answer(question, sources, history, settings=settings,
+                                                 plan=generation, verify=True)
+                except answer_model.ContextLimit:
+                    return best or result(f"{_CONTEXT_ERROR} Matching passages are below.", sources,
+                                          generation_model=settings.model)
+                except ModelError:
+                    return best or dict(result(f"Local answer unavailable. Check Ollama and {settings.model}. "
+                                               "Matching passages are below.", sources,
+                                               generation_model=settings.model), generation_available=False)
+                if not current():
+                    return result()
+                missing = next((c["missing"] for c in claims if c.get("missing")), "")
+                # A tail-only citation in a full shortlist warrants a second look.
+                cited = [ref["source"] for claim in claims for ref in claim.get("citations", [claim])
+                         if "source" in ref]
+                weak = len(sources) == 12 and cited and min(cited) > len(sources) // 2
+                if claims and not missing and (attempt or not weak):
+                    return dict(result(sources=sources, claims=claims, generation_model=settings.model),
+                                generation_available=True)
+                if not best or len(claims) > len(best["claims"]):
+                    best = dict(result("" if claims else "I couldn't verify an answer from these passages.",
+                                       sources, claims, settings.model), generation_available=True)
+            else:
+                missing = ""
+            if attempt + 1 >= MAX_ROUNDS or monotonic() >= end - RESERVE or not current():
+                break
+            with local_model.deadline(end - RESERVE):
+                queries, keep, earlier = query_planner.refine(store, question, settings, candidates, missing)
+            if not current():
+                return result()
+            promote = [candidates[i-1] for i in keep]
+            for i in earlier:
+                rid = candidates[i-1]["revision_id"]
+                if rid:
+                    for turn in reversed(adjacent_turns(store, rid, window=3)):
+                        if turn["direction"] < 0:
+                            row = evidence.source(turn["id"], 0, limit, limit)
+                            if row:
+                                promote.append(row)
+            fresh = tuple(q for q in queries if q not in plan.queries)
+            if not fresh and not promote:
+                break
+            previous = candidates
+            plan = replace(plan, queries=(question, *fresh))
+        if best:
+            return best
+        count = chat_history.matching_history_count(library, question, project=plan.project,
+                                                   since=plan.since, until=plan.until)
+        if count:
+            messages = "message is" if count == 1 else "messages are"
+            return result(f"No matching active evidence found ({count} matching {messages} marked "
+                          "'History only' in Conversations — include them in search if you want Ask to cite them).")
         return result("No matching evidence found. Try a different question or widen the filters.")
-    if cancelled and cancelled.is_set():
-        return result()
-    try:
-        claims = answer_model.answer(question, sources, history, settings=settings, plan=plan, verify=True)
-    except answer_model.ContextLimit:
-        return result(f"{_CONTEXT_ERROR} Matching passages are below.", sources, generation_model=settings.model)
-    except ModelError:
-        return dict(result(f"Local answer unavailable. Check Ollama and {settings.model}. Matching passages are below.",
-                           sources, generation_model=settings.model), generation_available=False)
-    if not claims:
-        return dict(result("I couldn't verify an answer from these passages.", sources,
-                           generation_model=settings.model), generation_available=True)
-    return dict(result(sources=sources, claims=claims, generation_model=settings.model), generation_available=True)

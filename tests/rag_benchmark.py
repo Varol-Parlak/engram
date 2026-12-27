@@ -19,7 +19,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from unittest.mock import patch
 
-from engram import answer_model, ask_retrieval, intelligence, local_model, model_settings, questions
+from engram import answer_model, fusion, query_planner, intelligence, local_model, model_settings, questions
 from engram.conversations import import_conversations
 from engram.library import Library
 from engram.search import fold
@@ -286,17 +286,17 @@ def _run_case(database, case, revisions, *, live):
     started = perf_counter()
     options = dict(since=case.since, until=case.until, history=case.history)
     stages = dict.fromkeys(("planning", "vector", "lexical", "answer", "verification"), 0.)
-    raw, packed = [], []
+    raw, packed, attempts = [], [], {}
     vector_hits = None
     answer_completed = False
-    original_rows = ask_retrieval._ranked_rows
+    original_rows = fusion.Evidence.ranked
     original_pack = answer_model._pack
 
     def observe_rows(*args, **kwargs):
-        raw.clear()
-        for row in original_rows(*args, **kwargs):
-            raw.append(dict(revision_id=row["id"], text=row["passage"]))
-            yield row
+        start = perf_counter()
+        raw[:] = list(original_rows(*args, **kwargs))
+        stages["lexical"] += perf_counter() - start
+        return raw
 
     def observe_pack(question, history, ranked, plan):
         data = original_pack(question, history, ranked, plan)
@@ -313,9 +313,10 @@ def _run_case(database, case, revisions, *, live):
             try:
                 result = original(*args, **kwargs)
                 if stage == "vector":
-                    vector_hits = len(result)
+                    vector_hits = sum(map(len, result))
                 if stage == "answer":
                     answer_completed = True
+                    attempts[id(args[1])] = (list(raw), list(packed))
                 return result
             finally:
                 stages[stage] += perf_counter() - start
@@ -323,24 +324,26 @@ def _run_case(database, case, revisions, *, live):
         stack.enter_context(patch.object(module, name, timed))
 
     with ExitStack() as stack:
-        stack.enter_context(patch.object(ask_retrieval, "_ranked_rows", observe_rows))
+        stack.enter_context(patch.object(fusion.Evidence, "ranked", observe_rows))
         stack.enter_context(patch.object(answer_model, "_pack", observe_pack))
         if not live:
             stack.enter_context(patch.object(local_model, "chat", return_value={"claims": []}))
         measure(answer_model, "prepare", "planning")
-        measure(questions, "_translation", "planning")
-        measure(intelligence, "lookup", "vector")
-        measure(ask_retrieval, "retrieve", "lexical")
+        measure(query_planner, "plan", "planning")
+        measure(query_planner, "refine", "planning")
+        measure(fusion.Evidence, "vectors", "vector")
+        measure(fusion.Evidence, "select", "lexical")
         measure(answer_model, "answer", "answer")
         measure(answer_model, "_verify", "verification")
         response = questions.respond(database, case.question, **options)
     stages["answer"] -= stages["verification"]
     rows = response["sources"]
+    raw, packed = attempts.get(id(rows), (raw, packed))
 
     def ranks_in(items):
         return [_fact_rank(fact, items, revisions) for fact in case.facts]
 
-    report = dict(case=case.name, language=case.language, raw_ranks=ranks_in(raw),
+    report = dict(case=case.name, language=case.language, attempts=len(attempts), raw_ranks=ranks_in(raw),
                   ranks=ranks_in(rows), packed_ranks=ranks_in(packed), sources=len(rows),
                   stages={k: round(v, 5) for k, v in stages.items()}, seconds=round(perf_counter() - started, 4))
     if live:

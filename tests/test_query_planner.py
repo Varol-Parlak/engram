@@ -21,7 +21,7 @@ class PlannerTests(unittest.TestCase):
         self.lib.project("Other")
         self.chat = self.enterContext(patch.object(local_model, "chat"))
         self.question = "Peki son 30 günde ERR_QX-741B?"
-        self.output = dict(queries=["Cedar error code", "Cedar hata kodu"], literals=["ERR_QX-741B"],
+        self.output = dict(period="son 30 günde", translation="Cedar error code", queries=["Cedar error code", "Cedar hata kodu"], literals=["ERR_QX-741B"],
                            since="2025-05-02", until="2025-06-01", language="tr", project=1,
                            anchor=1, scope="commits", difference=False)
 
@@ -46,9 +46,12 @@ class PlannerTests(unittest.TestCase):
         self.assertFalse(self.chat.call_args.kwargs["think"])
         self.assertEqual(self.chat.call_args.kwargs["temperature"], 0)
 
+    def test_unattributed_date_does_not_suppress_evidence(self):
+        self.assertEqual(self.run_plan(period="today").until, "2025-06-12")
+
     def test_switch(self):
         plan = self.run_plan("What do I enjoy?", anchor=0, scope="all", project=0, language="en",
-                             queries=["I love", "seviyorum"], literals=[], since="", until="")
+                             translation="I love", queries=["I love", "seviyorum"], literals=[], since="", until="")
         self.assertEqual((plan.anchor, plan.queries, plan.project),
                          ("", ("What do I enjoy?", "I love", "seviyorum"), self.pid))
 
