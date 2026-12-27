@@ -1,7 +1,6 @@
 """Discardable SQLite sidecar for local embedding search."""
 
 import hashlib
-import heapq
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -96,8 +95,13 @@ def _embed_batch(model, texts, guard=None):
 
 
 class VectorIndex:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, readonly=False):
         self.path = Path(path)
+        if readonly:
+            self.db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)
+            self.db.execute("PRAGMA trusted_schema=OFF")
+            self.db.execute("PRAGMA query_only=ON")
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path)
         try:
@@ -197,53 +201,52 @@ class VectorIndex:
 
     def search(self, query: str, limit: int = 100, *, allowed=None, guard=None,
                diverse=False) -> list[tuple[str, int, float]]:
+        return self.search_many([query], limit, allowed=allowed, guard=guard, diverse=diverse)[0]
+
+    def search_many(self, queries, limit=120, *, allowed=None, guard=None, diverse=True):
+        """One embedding request and one ordered scan, with per-query diversity."""
         from . import local_model
         from .store import sensitive
         from .threads import privileged
 
-        if (limit <= 0 or not query.strip() or sensitive(query) or privileged(query)
-                or (guard is not None and not guard())):
-            return []
+        empty = [[] for _ in queries]
+        if (not queries or limit <= 0 or (guard and not guard()) or
+                any(not q.strip() or sensitive(q) or privileged(q) for q in queries)):
+            return empty
         signature = _signature(local_model)
         eligible = """
             FROM chunks JOIN records USING(key) WHERE vector IS NOT NULL AND
             (SELECT value FROM properties WHERE name='signature')=?
         """
         if not self.db.execute("SELECT 1 " + eligible + " LIMIT 1", (signature,)).fetchone():
-            return []
-        vectors = local_model.embed([query], query=True)
-        if len(vectors) != 1:
+            return empty
+        vectors = local_model.embed(list(queries), query=True)
+        if len(vectors) != len(queries):
             raise local_model.ModelError("Embedding response has the wrong length")
-        vector = vectors[0]
+        layout = struct.Struct(f"<{len(vectors[0])}f")
         try:
-            query_blob = _normalized_blob(vector)
-        except (ValueError, TypeError) as error:
+            normalized = [layout.unpack(_normalized_blob(v)) for v in vectors]
+        except (ValueError, TypeError, struct.error) as error:
             raise local_model.ModelError("Invalid query embedding") from error
-        layout = struct.Struct(f"<{len(vector)}f")
-        query_vector = layout.unpack(query_blob)
-        little_endian = sys.byteorder == "little"
+        if guard and not guard():
+            return empty
+        little = sys.byteorder == "little"
         rows = self.db.execute("SELECT key, offset, vector, digest " + eligible + " ORDER BY key, offset", (signature,))
-
-        if allowed is None and not diverse:
-            def matches():
-                for key, offset, blob, _ in rows:
-                    if len(blob) == layout.size:
-                        values = memoryview(blob).cast("f") if little_endian else layout.unpack(blob)
-                        score = math.sumprod(query_vector, values)
-                        yield key, offset, max(-1.0, min(1.0, score))
-
-            result = heapq.nlargest(limit, matches(), key=lambda match: match[2])
-            return result if guard is None or guard() else []
-
-        scored = []
+        scores = [[] for _ in queries]
         for key, offset, blob, checksum in rows:
             if len(blob) == layout.size:
-                values = memoryview(blob).cast("f") if little_endian else layout.unpack(blob)
-                score = math.sumprod(query_vector, values)
-                scored.append((max(-1.0, min(1.0, score)), key, offset, checksum))
+                values = memoryview(blob).cast("f") if little else layout.unpack(blob)
+                for vector, scored in zip(normalized, scores):
+                    score = math.sumprod(vector, values)
+                    scored.append((max(-1.0, min(1.0, score)), key, offset, checksum))
+        if guard and not guard():
+            return empty
+        results = [self._top(scored, limit, allowed, diverse) for scored in scores]
+        return results if guard is None or guard() else empty
+
+    @staticmethod
+    def _top(scored, limit, allowed, diverse):
         scored.sort(key=lambda item: item[0], reverse=True)
-        if guard is not None and not guard():
-            return []
         result = []
         offsets = {}
         for score, key, offset, checksum in scored:
@@ -258,7 +261,7 @@ class VectorIndex:
                 result.append((key, offset, score))
                 if len(result) == limit:
                     break
-        return result if guard is None or guard() else []
+        return result
 
     def remove(self, keys: Iterable[str]):
         with self.db:

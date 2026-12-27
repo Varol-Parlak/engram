@@ -36,6 +36,19 @@ class VectorIndexTests(unittest.TestCase):
             raise FakeModelError("invalid input")
         return [[3, 4] if text.startswith("near") else [-1, 0] for text in texts]
 
+    def test_batched_search_recovers_a_record_outside_first_120_in_one_scan(self):
+        self.index.sync({**{f"r:{i}": "near" for i in range(121)}, "r:target": "different"})
+        self.model.embed.reset_mock()
+        self.model.embed.side_effect = lambda texts, query: [[3, 4], [-1, 0]]
+        sql = []
+        self.index.db.set_trace_callback(sql.append)
+        first, second = self.index.search_many(["question", "paraphrase"])
+        self.model.embed.assert_called_once_with(["question", "paraphrase"], query=True)
+        self.assertEqual(sum("SELECT key, offset, vector" in q for q in sql), 1)
+        self.assertEqual(len(first), 120)
+        self.assertNotIn("r:target", {hit[0] for hit in first})
+        self.assertEqual(second[0][0], "r:target")
+
     def test_persists_float32_vectors_and_returns_ranked_cosine(self):
         records = {"r:short": "near", "r:other": "different"}
         self.assertEqual(self.index.sync(records), {"total": 2, "indexed": 2, "pending": 0, "failed": 0})

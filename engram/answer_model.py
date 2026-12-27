@@ -118,7 +118,12 @@ def _pack_source(source, index, query, target, paired=None):
     text = source["text"].strip()
     length, minimum = len(text), min(len(text), 72)
     while available > 0:
-        passage["text"] = ask_retrieval.excerpt(text, terms, length).strip()
+        anchor = source.get("anchor")
+        if anchor and anchor in text and len(anchor) <= length:
+            start = max(0, min(text.index(anchor) - (length - len(anchor)) // 2, len(text) - length))
+            passage["text"] = text[start:start + length].strip()
+        else:
+            passage["text"] = ask_retrieval.excerpt(text, terms, length).strip()
         cost = model_settings.estimate_tokens(_content(passage["text"]))
         if cost <= available:
             return passage
