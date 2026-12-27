@@ -67,6 +67,7 @@ class WindowsShellTests(unittest.TestCase):
         def read(status):
             status._obj.ACLineStatus = ac_line
             status._obj.BatteryFlag = battery_flag
+            status._obj.BatteryLifePercent = percent
             return 1
 
         kernel.GetSystemPowerStatus.side_effect = read
@@ -74,10 +75,14 @@ class WindowsShellTests(unittest.TestCase):
             patch.object(windows.sys, "platform", "win32"),
             patch.object(ctypes, "windll", Mock(kernel32=kernel), create=True),
         ):
+            percent = 20
             for ac_line, battery_flag, expected in [(0, 1, True), (0, 128, False), (1, 1, False),
                                                      (255, 255, False)]:
                 with self.subTest(ac_line=ac_line, battery_flag=battery_flag):
                     self.assertEqual(windows.on_battery(), expected)
+                    self.assertFalse(windows.on_battery(below=20))
+            ac_line, battery_flag, percent = 0, 1, 19
+            self.assertTrue(windows.on_battery(below=20))
 
     def test_cpu_uses_counter_deltas_and_memory_can_pause_on_the_first_call(self):
         kernel = Mock()
@@ -93,11 +98,12 @@ class WindowsShellTests(unittest.TestCase):
             patch.object(ctypes, "windll", Mock(kernel32=kernel), create=True),
             patch.object(windows, "_last_cpu_sample", None),
             patch.object(windows, "_last_cpu_load", False),
-            patch.object(windows.time, "monotonic", side_effect=[1, 2, 3, 4]),
-            patch.object(windows, "_cpu_times", side_effect=[(1, 1, 1), (6, 51, 51),
+            patch.object(windows.time, "monotonic", side_effect=[1, 1, 2, 3, 4]),
+            patch.object(windows, "_cpu_times", side_effect=[(1, 1, 1), (1, 1, 1), (6, 51, 51),
                                                             (51, 101, 51), (51, 101, 51)]),
         ):
             self.assertTrue(windows.heavy_load())
+            self.assertFalse(windows.heavy_load(memory_limit=95))
             memory_load = 50
             self.assertTrue(windows.heavy_load())
             self.assertFalse(windows.heavy_load())

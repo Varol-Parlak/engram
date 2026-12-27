@@ -267,14 +267,15 @@ def start_shell(home, on_show, on_exit):
     return _WindowsShell(home, on_show, on_exit)
 
 
-def on_battery() -> bool:
+def on_battery(*, below: int | None = None) -> bool:
     if sys.platform != "win32":
         return False
     status = _PowerStatus()
     read = _bind(ctypes.windll.kernel32, "GetSystemPowerStatus", wintypes.BOOL,
                  ctypes.POINTER(_PowerStatus))
     return bool(read(ctypes.byref(status)) and status.ACLineStatus == 0
-                and (status.BatteryFlag == 255 or not status.BatteryFlag & 128))
+                and (status.BatteryFlag == 255 or not status.BatteryFlag & 128)
+                and (below is None or status.BatteryLifePercent < below))
 
 
 def _cpu_times(kernel):
@@ -307,14 +308,14 @@ def _cpu_busy(times, now) -> bool:
         return _last_cpu_load
 
 
-def heavy_load() -> bool:
+def heavy_load(*, memory_limit: int = _MEMORY_LIMIT) -> bool:
     """Check current physical memory and CPU pressure without blocking."""
     if sys.platform != "win32":
         return False
     kernel = ctypes.windll.kernel32
     memory = _MemoryStatus(dwLength=ctypes.sizeof(_MemoryStatus))
     read = _bind(kernel, "GlobalMemoryStatusEx", wintypes.BOOL, ctypes.POINTER(_MemoryStatus))
-    memory_busy = read(ctypes.byref(memory)) and memory.dwMemoryLoad >= _MEMORY_LIMIT
+    memory_busy = read(ctypes.byref(memory)) and memory.dwMemoryLoad >= memory_limit
     cpu_busy = _cpu_busy(_cpu_times(kernel), time.monotonic())
     return bool(memory_busy or cpu_busy)
 

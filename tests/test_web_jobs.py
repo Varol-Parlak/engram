@@ -129,7 +129,7 @@ class WebJobsTests(unittest.TestCase):
                 return suggestion(*args, **kwargs)
 
             self.chat.side_effect = classify
-            app.jobs.index_turn = False
+            app.jobs.dirty = False  # Exercise an in-flight classification on each edit.
             with ThreadPoolExecutor(max_workers=1) as worker:
                 future = worker.submit(app.jobs.step)
                 try:
@@ -243,6 +243,8 @@ class WebJobsTests(unittest.TestCase):
         self.embed.assert_not_called()
         with closing(EngramService(self.home, background=False)) as reopened:
             self.assertTrue(reopened.jobs.step())
+            self.assertTrue(self.embed.called)
+            self.assertTrue(reopened.jobs.step())
             self.assertEqual(reopened._run(lambda: reopened.queue.totals()["complete"]), 1)
             self.assertEqual(reopened.search()["results"][0]["id"], rid)
 
@@ -274,19 +276,19 @@ class WebJobsTests(unittest.TestCase):
         self.assertIn("1/1 passages", app.get_status()["ai_status"])
         self.assertEqual(app.get_status()["ai_waiting"], 0)
 
-    def test_long_note_keeps_one_claim_and_yields_to_vector_batches(self):
+    def test_long_note_keeps_one_claim_after_indexing(self):
         app = self.app
         app.save_model(dict(model="cedar:8b", num_ctx=4096, num_batch=64, temperature=0.0))
         text = " ".join(f"Step {i} documents a possible improvement to the Cedar command palette."
                         for i in range(80))
         app._run(lambda: app.store.capture("long.md", text))
         self.assertTrue(app.jobs.step())
+        self.assertTrue(self.embed.called)
+        self.chat.assert_not_called()
+        self.assertTrue(app.jobs.step())
         self.assertEqual(self.chat.call_count, 1)
         self.assertEqual(app._run(lambda: app.queue.totals()["running"]), 1)
         self.assertFalse(app.get_review()["proposals"])
-        self.assertTrue(app.jobs.step())
-        self.assertTrue(self.embed.called)
-        self.assertEqual(self.chat.call_count, 1)
         self.drain()
         self.assertGreater(self.chat.call_count, 1)
         self.assertEqual(app._run(lambda: app.queue.totals()["complete"]), 1)
@@ -304,7 +306,6 @@ class WebJobsTests(unittest.TestCase):
             return [[1., 0.]] * len(texts)
 
         self.embed.side_effect = block
-        app.jobs.index_turn = True
         with ThreadPoolExecutor(max_workers=1) as worker:
             future = worker.submit(app.jobs.step)
             try:
@@ -341,11 +342,45 @@ class WebJobsTests(unittest.TestCase):
         self.embed.assert_not_called()
         app.toggle_ai()
         app.jobs.step()
-        self.assertIn("16/513 passages indexed", app.get_state()["ai_status"])
+        self.assertIn("64/513 passages indexed", app.get_state()["ai_status"])
+        self.assertEqual([len(call.args[0]) for call in self.embed.call_args_list], [16] * 4)
+
+    def test_embeddings_finish_before_background_classification(self):
+        app = self.app
+        app._run(lambda: app.store.capture("long.md", "More notes on the project. " * 3100))
+        self.assertTrue(app.jobs.step())
+        self.assertTrue(app.jobs.pending)
+        self.assertTrue(app.jobs.step())
+        self.assertFalse(app.jobs.pending)
+        self.chat.assert_not_called()
+        self.assertTrue(app.jobs.step())
+        self.assertTrue(self.chat.called)
+
+    def test_embeddings_accept_moderate_battery_and_memory_load_while_classification_waits(self):
+        app = self.app
+        self.capture()
+        self.battery.side_effect = lambda *, below=101: 35 < below
+        self.load.side_effect = lambda *, memory_limit=90: 92 >= memory_limit
+        self.drain()
+        self.assertTrue(self.embed.called)
+        self.chat.assert_not_called()
+        self.assertEqual(app.get_state()["index_progress"], 100)
+        self.assertEqual(app.get_status()["ai_waiting"], 1)
+        self.embed.reset_mock()
+        app.save_project("Next")
+        self.battery.side_effect = lambda *, below=101: 19 < below
+        self.assertFalse(app.jobs.step())
+        self.battery.side_effect = lambda *, below=101: 25 < below
+        self.load.side_effect = lambda *, memory_limit=90: 95 >= memory_limit
+        self.assertFalse(app.jobs.step())
+        self.embed.assert_not_called()
+        self.chat.assert_not_called()
 
     def test_close_releases_active_claim_without_waiting_for_ollama(self):
         app = self.app
         self.capture()
+        self.assertTrue(app.jobs.step())
+        self.assertTrue(self.embed.called)
         started, release = Event(), Event()
 
         def classify(*args, **kwargs):
@@ -368,6 +403,7 @@ class WebJobsTests(unittest.TestCase):
             future.result(timeout=5)
         with closing(EngramService(self.home, background=False)) as reopened:
             self.assertEqual(reopened.get_state()["review_count"], 0)
+            self.assertTrue(reopened.jobs.step())
             self.assertTrue(reopened.jobs.step())
             self.assertEqual(reopened.get_state()["review_count"], 1)
 
@@ -447,7 +483,6 @@ class WebJobsTests(unittest.TestCase):
         self.chat.return_value = {"proposals": [dict(
             title="a map", category="idea", project="p1", action="create", target="none",
             evidence=[dict(passage=0, quote=new, role="proposal")])]}
-        app.jobs.index_turn = True
         app.jobs.step()
         self.assertIn("4/4 passages", app.get_state()["ai_status"])
         with patch.object(Store, "ai_body", side_effect=AssertionError("Archive rescanned")):

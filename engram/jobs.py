@@ -76,7 +76,7 @@ class LocalJobs:
         self.app = service
         self.queue = service.queue
         self.dirty = True
-        self.pending = self.retry_vectors = self.index_turn = False
+        self.pending = self.retry_vectors = False
         self.catalog = {}
         self.added_cards = set()
         self.generation = Backend()
@@ -143,7 +143,7 @@ class LocalJobs:
         try:
             if isinstance(work, IndexBatch):
                 result = ai.index_batch(app.db_path, app.vec_path, work.catalog, work.reconcile,
-                                        work.retry, 16, work.epoch, cancelled=work.cancelled,
+                                        work.retry, 64, work.epoch, cancelled=work.cancelled,
                                         added_cards=work.added_cards)
             else:
                 context = dict(work.context, windows=[work.context["windows"][work.index]])
@@ -160,19 +160,21 @@ class LocalJobs:
                 or not app.store.ai_available() or self.active):
             return None
         paused = app.store.get("background_ai_paused", False)
-        can_index = not paused and self.embedding.available() and (self.dirty or self.pending or self.added_cards)
+        can_index = not paused and self.embedding.available() and (self.dirty or self.pending or bool(self.added_cards))
         can_classify = self.generation.available() and (
             self.continuation is not None or monotonic() >= self.next_queue_check)
         if not (can_index or can_classify):
             return None
-        automatic = not paused and not (windows.on_battery() or windows.heavy_load())
-        if can_index and not (automatic or self.retry_vectors):
-            app.ai_status = "Indexing waits for AC power and lower load"
+        if (can_index and not self.retry_vectors
+                and (windows.on_battery(below=20) or windows.heavy_load(memory_limit=95))):
+            app.ai_status = "Indexing paused for low battery or high load"
             can_index = False
-        if can_classify and not (can_index and self.index_turn):
-            work = self._classification(manual_only=not automatic)
+        # Finish pending embeddings ahead of background classification. Keep
+        # manual requests responsive and preserve a suspended multi-window job.
+        if can_classify and (not can_index or not self.continuation or self.continuation.claim.manual):
+            manual_only = can_index or paused or windows.on_battery() or windows.heavy_load()
+            work = self._classification(manual_only, indexing=can_index)
             if work:
-                self.index_turn = True
                 if isinstance(work, Classification):
                     self.active = work
                 return work
@@ -182,12 +184,12 @@ class LocalJobs:
             self.active = IndexBatch(self.catalog, self.dirty, self.retry_vectors, app.store.ai_epoch(),
                                      tuple(self.added_cards))
             self.added_cards.clear()
-            self.retry_vectors = self.dirty = self.index_turn = False
+            self.retry_vectors = self.dirty = False
             self.embedding.state = "Indexing"
             app.ai_status = "Nomic · Indexing locally…"
             return self.active
 
-    def _classification(self, manual_only):
+    def _classification(self, manual_only, *, indexing=False):
         app = self.app
         work, self.continuation = self.continuation, None
         if work:
@@ -199,6 +201,8 @@ class LocalJobs:
         if not work:
             claim = self.queue.claim(manual_only=manual_only)
             if not claim:
+                if indexing:
+                    return None
                 self.next_queue_check = monotonic() + 2
                 if app.store.get("background_ai_paused", False):
                     self.generation.state = "Background paused"
