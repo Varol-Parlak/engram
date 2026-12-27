@@ -8,14 +8,17 @@ from .dashboard import _dashboard_rows
 from .intelligence import cards, search_results
 from .search import fold, score
 from .store import passages, sensitive
-from .threads import thread_label
+from .threads import adjacent_turns, eligible_turns, privileged, thread_key, thread_label, thread_title
+from .vectors import CHUNK_SIZE
 
 
 _MAX_TEXT = 900
+_MAX_SOURCES = 12
 HISTORY_LIMIT = 32
 _WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)?")
+_IDENTIFIER = re.compile(r"\b[^\W_]+(?:_[^\W_]+)+\b")
 _FILLER = frozenset("""
-    a about an and are as at be been can could did do does for from had has have how i
+    a about an and are as at be been can could did do does for from had has have how i if
     in is it its me my of on or our please say said show tell that the their them then
     there these they this those to us was we were what when where which who why will
     with would you your bir bu da de diye en hakkinda hangi icin ile ilgili kim mi
@@ -52,10 +55,11 @@ _FOLLOWUP = re.compile(
     r"|\b(?:that|those|them|it|its|this|bunun\w*|bunlar\w*|onun|onda|orada|buna)\b"
 )
 _USER = re.compile(r"\b(?:i (?:say|said|write|wrote|ask|asked|decide|decided|choose|chose|approve|approved)|"
-                   r"my|ben|benim|dedim|yazdim|sordum|karar verdim|sectim|onayladim)\b")
+                   r"dedim|yazdim|sordum|karar verdim|sectim|onayladim)\b")
 _ASSISTANT = re.compile(r"\b(?:assistant|asistan|chatgpt|claude|gemini|you (?:say|said|suggested))\b")
-_PRIVILEGED = re.compile(
-    r"(?im)^\s*(?:[>#*\-]+\s*)?(?:system|developer|tool)(?:\s+(?:prompt|message|instructions?))?\s*:"
+_CONFIRMATION = re.compile(
+    r"\b(?:agree(?:d)?|yes|ok(?:ay)?|approved?|let['’]?s (?:go|do|use)|sounds good|"
+    r"tamam|evet|olur|kullanalim|yapalim|onayliyorum|anlastik)\b"
 )
 
 
@@ -107,23 +111,43 @@ def excerpt(text, query, limit=_MAX_TEXT):
     return max((text[start:start + limit] for start in starts), key=lambda part: score(query, part))
 
 
-def _revision_excerpt(row, passage, limit):
+def _revision_excerpt(row, passage, limit, query=""):
+    """Expand inside one allowed segment, keeping Markdown introductions with their answers."""
     body = row["body"]
-    if len(body) <= min(limit, max(_MAX_TEXT, len(passage) + 360)):
+    limit = min(limit, 1400)
+    if len(body) <= limit:
         return body
-    # Keep nearby qualifiers and attribution around a short matching line.
     start = body.find(passage, row["offset"])
     if start < 0 or len(passage) >= limit:
-        return passage
-    padding = min(180, (limit - len(passage)) // 2)
+        return passage[:limit]
     end = start + len(passage)
-    before = body[max(0, start - padding):start].rsplit("\n\n", 1)[-1]
-    after = body[end:end + padding].split("\n\n", 1)[0]
-    return before + passage + after
+    forward = passage.lstrip().startswith("#") or passage.rstrip().endswith((":", "?"))
+    room = limit - len(passage)
+    left = max(0, start - room // (4 if forward else 2))
+    right = min(len(body), left + limit)
+    left = max(0, right - limit)
+    before, after = body[left:start], body[end:right]
+    # Preserve a self-contained answer between two unrelated paragraphs. Do
+    # not apply this rule to headings, lists, or the lead-in to a code block.
+    if (not forward and passage.endswith((".", "!")) and "\n" not in passage
+            and re.search(r"\n[ \t\r]*\n\s*$", before) and re.match(r"\s*\n[ \t\r]*\n", after)
+            and not re.match(r"\s*(?:[-+*]|\d+[.)]|[`~]{3}|\|)", after)
+            and not score(query, before) and not score(query, after)):
+        return passage
+    # Prefer full lines when snapping would only trim a small portion.
+    if left and body[left - 1] != "\n":
+        cut = body.find("\n", left, left + len(before) // 3)
+        if cut != -1:
+            left = cut + 1
+    if right < len(body) and body[right] != "\n":
+        cut = body.rfind("\n", right - len(after) // 3, right)
+        if cut != -1:
+            right = cut
+    return body[left:right]
 
 
 def _safe(text):
-    return not sensitive(text) and not _PRIVILEGED.search(text)
+    return not sensitive(text) and not privileged(text)
 
 
 def _revision_ok(row, since, until):
@@ -138,7 +162,7 @@ def _git_reference(row):
     return row["speaker"] == "reference" and row["origin"].startswith("git://")
 
 
-def _revision_label(library, row):
+def _revision_label(library, row, snippet=""):
     if _git_reference(row):
         pid = row["root"].removeprefix("project:")
         project = library.projects.get(pid)
@@ -146,7 +170,16 @@ def _revision_label(library, row):
         old = reachable is not None and row["origin"].rsplit("/", 1)[1] not in reachable
         label = f"{project['name']} / Git commit" if project else "Git commit"
         return label + (" · Historical checkout" if old else "")
-    return unquote(thread_label(row["origin"]))
+    origin = row["origin"]
+    key = thread_key(origin)
+    if not key:
+        return unquote(origin)
+    if key.startswith("gemini::"):
+        return thread_label(origin) + (f" / {snippet}" if snippet else "")
+    title = thread_title(origin)
+    if title and library.store.ai_text(title):
+        return thread_label(origin)
+    return thread_label(re.sub(r"(/conversation/[^/?#]+)/[^/?#]+#", r"\1#", origin))
 
 
 def _browse(library, project, since, until, commits):
@@ -173,10 +206,13 @@ def _browse(library, project, since, until, commits):
                 break
 
 
-def _raw_rows(library, query, project, since, until, semantic, broad, commits):
-    if query and not commits:
-        yield from search_results(library, query, project=project, since=since, until=until,
-                                  semantic=semantic, limit=120)
+def _raw_rows(library, query, alt_query, project, since, until, semantic, broad, commits):
+    if not commits:
+        for terms in dict.fromkeys((query, alt_query)):
+            if terms:
+                yield from search_results(library, terms, project=project, since=since, until=until,
+                                          semantic=semantic, limit=120)
+                semantic = ()
     if broad or commits:
         yield from _browse(library, project, since, until, commits)
 
@@ -184,6 +220,7 @@ def _raw_rows(library, query, project, since, until, semantic, broad, commits):
 def _ranked_rows(library, *args):
     """Split before expanding context. No synthetic join can become a citation."""
     segments = {}
+    seen = set()
     for row in _raw_rows(library, *args):
         if row.get("card"):
             continue
@@ -192,10 +229,13 @@ def _ranked_rows(library, *args):
             segments[rid] = library.store.ai_segments(rid)
         left = row["offset"]
         right = left + len(row["passage"])
+        if (rid, left, right) in seen:
+            continue
+        seen.add((rid, left, right))
         for start, body in segments[rid]:
             lo, hi = max(left, start) - start, min(right - start, len(body))
             if lo < hi and body[lo:hi].strip():
-                yield dict(row, body=body, passage=body[lo:hi], offset=lo)
+                yield dict(row, body=body, passage=body[lo:hi], offset=lo, revision_offset=start + lo)
 
 
 def _topic(text, has_range=False):
@@ -226,9 +266,25 @@ def followup_questions(question, history):
     return tuple(reversed(refinements))
 
 
+def _exchange(store, source):
+    """Prefer an acknowledgement and the proposal it addresses, then a question and answer."""
+    def confirms(text):
+        return len(text) < 240 and _CONFIRMATION.search(fold(text))
+
+    user = source["speaker"] == "user"
+    normal = None
+    for turn in adjacent_turns(store, source["revision_id"]):
+        if turn["paired"] and turn["direction"] == (1 if user else -1):
+            normal = turn
+        elif (turn["direction"] == (-1 if user else 1) and turn["speaker"] != source["speaker"]
+              and confirms(source["text"] if user else turn["body"])):
+            return turn
+    return normal
+
+
 def retrieve(library, question: str, *, project=None, since="", until="", history=(), semantic=(),
-             excerpt_limit=_MAX_TEXT, followups=None) -> list[dict]:
-    """Return up to ten source excerpts using current cards and saved revisions."""
+             excerpt_limit=_MAX_TEXT, followups=None, alt_query: str = "") -> list[dict]:
+    """Return up to twelve source excerpts using current cards and saved revisions."""
     normalized = fold(question).strip()
     store = library.store
     if not normalized or not _safe(question) or not store.ai_text(question) or (project and project not in library.projects):
@@ -260,6 +316,8 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
 
     focus = {project} if project else set(named)
     query = " ".join(filter(None, (current_terms, context)))
+    alt_query = _terms(alt_query) if alt_query and _safe(alt_query) and store.ai_text(alt_query) else ""
+    window_terms = " ".join(filter(None, (query, alt_query)))
     role = "assistant" if _ASSISTANT.search(normalized) else "user" if _USER.search(normalized) else ""
     # A bare project name or recency request can use scoped revisions whose text
     # never repeats the project name.
@@ -275,19 +333,31 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
     projects_overview = bool(projects_query and not project_topic and not context and not since and not until)
 
     future = {word[:-1] for word in _future_forms(current_terms)}
+    identifiers = set(_IDENTIFIER.findall(normalized))
+    idf = store.idf_weights(query)
+    alt_idf = store.idf_weights(alt_query)
+
+    def translated(text):
+        return 0.9 * score(alt_query, text, idf=alt_idf) if alt_query else 0
 
     def match(text):
-        current = score(current_terms, text) if current_terms else 0
+        current = score(current_terms, text, idf=idf) if current_terms else 0
         if future and any(word[:-1] in future for word in _future_forms(fold(text))):
             current += 1
-        earlier = score(context, text) if context else 0
-        return current + (min(1.25, earlier * 0.4) if current_terms else earlier)
+        if identifiers:
+            # FTS splits identifiers on underscores. Reward the intact spelling too.
+            current += 1.5 * len(identifiers.intersection(_IDENTIFIER.findall(fold(text))))
+        earlier = score(context, text, idf=idf) if context else 0
+        return max(current + (min(1.25, earlier * 0.4) if current_terms else earlier), translated(text))
 
-    semantic = tuple(semantic)
-    usable_semantic = [hit for hit in semantic if hit[2] >= 0.56]
+    usable_semantic = [hit for hit in semantic if hit[2] >= 0.46]
     vector_matches = {}
-    for key, _, similarity in usable_semantic:
-        vector_matches[key] = max(similarity, vector_matches.get(key, 0))
+    vector_chunks = defaultdict(list)
+    for key, offset, similarity in usable_semantic:
+        if key.startswith("r:"):
+            vector_chunks[key[2:]].append((offset, similarity))
+        else:
+            vector_matches[key] = max(similarity, vector_matches.get(key, 0))
     evidence = defaultdict(list)
     for kid, item in library.items.items():
         if project and item["project_id"] != project:
@@ -296,8 +366,37 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
             evidence[entry["revision_id"]].append((kid, item, entry["quote"]))
 
     candidates = []
+    threads = {}
+    prompts = {}
+    mentions = {}
 
-    def add(source, relevance, group):
+    def in_scope(turn):
+        return _revision_ok(turn, since, until) and (
+            not project or turn["root"] == "project:" + project or turn["id"] in evidence)
+
+    def label_for(row):
+        key = threads[row["id"]] = thread_key(row["origin"])
+        if key and key.startswith("gemini::") and key not in prompts:
+            prompts[key] = next((" ".join(turn["body"].split())[:80] for turn in eligible_turns(store, key)
+                                 if turn["speaker"] == "user" and in_scope(turn) and store.ai_text(turn["body"])), "")
+        return _revision_label(library, row, prompts.get(key, ""))
+
+    def project_mentions(row, label):
+        key = threads[row["id"]]
+        if key and key not in mentions:
+            found = set()
+            for turn in eligible_turns(store, key):
+                title = thread_title(turn["origin"])
+                text = turn["body"]
+                if store.ai_text(title):
+                    text += "\n" + title
+                found.update(focus & _named_projects(library, fold(text)).keys())
+                if found == focus:
+                    break
+            mentions[key] = found
+        return mentions[key] if key else focus & _named_projects(library, fold(f"{label}\n{row['body']}")).keys()
+
+    def allowed(source):
         proof = []
         if source["revision_id"] and not store.ai_text(source["text"]):
             for start, body in store.ai_segments(source["revision_id"]):
@@ -305,8 +404,11 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
                     pos = start + body.index(source["text"])
                     proof.append(dict(revision_id=source["revision_id"], quote=source["text"],
                                       start=pos, end=pos + len(source["text"])))
-        if (source["text"] and _safe(source["label"]) and store.ai_text(source["label"])
-                and store.ai_text(source["text"], evidence=proof)):
+        return (source["text"] and _safe(source["text"]) and _safe(source["label"])
+                and store.ai_text(source["label"]) and store.ai_text(source["text"], evidence=proof))
+
+    def add(source, relevance, group):
+        if allowed(source):
             candidates.append((relevance, source["written"], group, source))
 
     revision_query = """SELECT r.*,s.path,s.root,s.deleted FROM revisions r
@@ -355,10 +457,10 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
             )
             project_match = False
             if kind == "p" and projects_query and project_topic:
-                topical_match = score(project_topic, body)
+                topical_match = max(score(project_topic, body), translated(body))
                 project_match = topical_match >= 0.8 or key in vector_matches
             else:
-                topical_match = score(topical_terms, body) if named and topical_terms else matching
+                topical_match = max(score(topical_terms, body), translated(body)) if named and topical_terms else matching
             if kind == "p" and (topical_terms or (projects_query and project_topic)) and topical_match < 0.8 and key not in vector_matches:
                 continue
             if not (topical_match >= 0.8 or direct or (pid in focus and broad) or key in vector_matches or ident in related):
@@ -376,7 +478,7 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
                     label += " · " + related[ident]
                     relevance += 1
             if not since and not until and not (recent and not current_terms and not direct):
-                add(_source(label, excerpt(body, query, excerpt_limit), "project" if kind == "p" else "item",
+                add(_source(label, excerpt(body, window_terms, excerpt_limit), "project" if kind == "p" else "item",
                             project_id=pid, item_id=ident if kind == "i" else None), relevance, key)
             if kind == "i":
                 for entry in library.items[ident]["evidence"]:
@@ -384,15 +486,13 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
                     row = library.store.db.execute(revision_query, (rid,)).fetchone()
                     if (row and _revision_ok(row, since, until)
                             and any(quote in text for _, text in store.ai_segments(rid))):
-                        origin = _revision_label(library, row)
-                        add(_source(f"{label} / {origin}", excerpt(quote, query, excerpt_limit), row["speaker"],
+                        origin = label_for(row)
+                        add(_source(f"{label} / {origin}", excerpt(quote, window_terms, excerpt_limit), row["speaker"],
                                     row["written"], rid, pid, ident),
                             relevance + 0.5 + (row["speaker"] == role), row["source_id"])
 
-        search_project = project or (next(iter(focus)) if (broad or commits) and len(focus) == 1 else None)
-        for row in _ranked_rows(library, query, search_project, since, until, usable_semantic, broad, commits):
-            if row.get("card"):
-                continue
+        search_project = project or (next(iter(focus)) if commits and len(focus) == 1 else None)
+        for row in _ranked_rows(library, query, alt_query, search_project, since, until, usable_semantic, broad, commits):
             rid = row["id"]
             if not _revision_ok(row, since, until):
                 continue
@@ -406,49 +506,80 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
                 pid = link[1]["project_id"] if link else None
             if project:
                 pid = project
-            origin = _revision_label(library, row)
+            origin = label_for(row)
+            focused = pid in focus
             if focus and pid not in focus:
-                mentioned = focus & _named_projects(library, fold(f"{origin}\n{row['body']}")).keys()
-                if not mentioned or (pid and context):
+                mentioned = project_mentions(row, origin)
+                focused = bool(mentioned)
+                # Follow-ups should not jump to a different explicitly bound project.
+                if context and pid and not focused:
                     continue
                 if pid is None and len(mentioned) == 1:
                     pid = next(iter(mentioned))
-            passage = excerpt(row["passage"], query, excerpt_limit)
-            matching = max(match(passage), 0.75 * match(origin))
-            similarity = vector_matches.get("r:" + rid, 0)
-            if matching < (0.35 if context and current_terms else 0.75) and not similarity and not broad:
+            passage = excerpt(row["passage"], window_terms, min(1400, excerpt_limit))
+            matching = max(match(passage), 0.85 * match(f"{origin}\n{passage}"))
+            start = row["revision_offset"]
+            similarity = max((value for offset, value in vector_chunks[rid]
+                              if offset < start + len(row["passage"]) and start < offset + CHUNK_SIZE), default=0)
+            if matching < (0.35 if context and current_terms else 0.50) and not similarity and not (
+                    broad and (not focus or focused)):
                 continue
             if named and topical_terms and not similarity and not broad:
-                topical_match = max(score(topical_terms, passage), score(topical_terms, origin))
-                if topical_match < 0.75:
+                topical_match = max(score(topical_terms, passage), score(topical_terms, origin), translated(passage))
+                if topical_match < 0.50:
                     continue
-            source_text = _revision_excerpt(row, passage, excerpt_limit)
+            source_text = _revision_excerpt(row, passage, excerpt_limit, window_terms)
             associated_item = link[0] if link and link[2].strip() in source_text else None
-            relevance = matching + 2 * similarity + (1 if pid in focus else 0) + (row["speaker"] == role)
-            if role and row["speaker"] != role:
-                relevance *= 0.6
+            relevance = matching + 2 * similarity + (1.2 if focused else 0) + (row["speaker"] == role)
             if associated_item in superseded:
                 origin += " · Superseded decision"
             add(_source(origin, source_text, row["speaker"], row["written"], rid, pid, associated_item),
                 relevance, row["source_id"])
 
     if recent:
-        candidates.sort(key=lambda entry: (bool(entry[1]), entry[1], entry[0]), reverse=True)
+        # A recent title-only hit should not displace dated evidence matching
+        # the whole topic. Within comparably relevant results, prefer recency.
+        threshold = max((entry[0] for entry in candidates), default=0) * 0.5
+        candidates.sort(key=lambda entry: (entry[0] >= threshold, entry[1], entry[0]), reverse=True)
     else:
         candidates.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
     selected = []
     counts = Counter()
+    thread_counts = Counter()
     seen = set()
-    for _, _, group, source in candidates:
+
+    def select(group, source):
+        thread = threads.get(source["revision_id"])
         key = source["speaker"], fold(" ".join(source["text"].split()))
-        if key in seen or counts[group] >= 2:
-            continue
+        card = source["speaker"] in {"project", "item"}
+        if (len(selected) >= _MAX_SOURCES or key in seen or counts[group] >= 2
+                or (thread and thread_counts[thread] >= 4)
+                or (card and not projects_overview and counts["cards"] >= 3)):
+            return False
         if any(old["revision_id"] and old["revision_id"] == source["revision_id"]
                and (old["text"] in source["text"] or source["text"] in old["text"]) for old in selected):
-            continue
+            return False
         selected.append(source)
         seen.add(key)
         counts[group] += 1
-        if len(selected) == 10:
+        if thread:
+            thread_counts[thread] += 1
+        if card:
+            counts["cards"] += 1
+        return True
+
+    for _, _, group, source in candidates:
+        if len(selected) == _MAX_SOURCES:
             break
+        if not select(group, source) or not threads.get(source["revision_id"]) or len(selected) == _MAX_SOURCES:
+            continue
+        turn = _exchange(store, source)
+        if not turn or not in_scope(turn):
+            continue
+        rid = turn["id"]
+        pair = _source(label_for(turn), excerpt(turn["body"], window_terms, min(1400, excerpt_limit)),
+                       turn["speaker"], turn["written"], rid, source["project_id"])
+        if allowed(pair) and select(turn["source_id"], pair):
+            source["paired_revision_id"] = rid
+            pair["paired_revision_id"] = source["revision_id"]
     return selected

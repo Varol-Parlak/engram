@@ -105,6 +105,111 @@ class AskRetrievalTests(unittest.TestCase):
         rows = retrieve(self.library, "Where is the planned review?", excerpt_limit=5000)
         self.assertEqual(next(row["text"] for row in rows if row["revision_id"] == rid), answer)
 
+    def test_exchange_is_adjacent_and_keeps_separate_verbatim_citations(self):
+        prefix = "chatgpt://conversation/fast/Deploying%20services"
+        prompt = "How should I configure connection pooling for my FastAPI service?"
+        answer = "Set pool_size=15 and max_overflow=5.\n\n- Recycle connections every 1800s."
+        q = self.save(prefix + "#turn-5", prompt)
+        a = self.save(prefix + "#turn-6", answer, speaker="assistant")
+        rows = retrieve(self.library, "What pool_size was recommended for my FastAPI service?")
+        self.assertEqual([(r["revision_id"], r["text"]) for r in rows], [(a, answer), (q, prompt)])
+        self.assertEqual([r["paired_revision_id"] for r in rows], [q, a])
+        self.assertEqual(rows[0]["label"], "ChatGPT / Deploying services / Turn 6")
+        # No overlap at all between the prompt's topic and its reply.
+        rows = retrieve(self.library, "FastAPI")
+        self.assertEqual([r["revision_id"] for r in rows], [q, a])
+
+    def test_markdown_introduction_expands_over_blank_lines_and_code_but_not_a_private_span(self):
+        intro = "## Ziggurat deployment\n\nFollow these steps:\n\n"
+        answer = "- Back up the manifest.\n" * 18 + "\n```sh\nmake install\n```"
+        private = "Private receipt number seven."
+        body = "Earlier notes.\n" * 80 + intro + answer + "\n\n" + private + "\n\n" + "Final notes.\n" * 80
+        rid = self.save("manual", body, speaker="assistant")
+        self.store.forget_span(rid, body.index(private), body.index(private) + len(private))
+        row = retrieve(self.library, "Ziggurat")[0]
+        self.assertIn(intro + answer, row["text"])
+        self.assertNotIn(private, row["text"])
+        self.assertTrue(any(row["text"] in segment for _, segment in self.store.ai_segments(rid)))
+
+    def test_title_disambiguates_body_and_project_focus_propagates_across_turns(self):
+        prefix = "claude://conversation/forms/Erasmus%20Application%20Documents"
+        self.save(prefix + "#turn-1", "This is for Cedar.")
+        transcript = self.save(prefix + "#turn-6", "Uploaded the signed transcript on Tuesday.")
+        self.save("another", "Uploaded the signed transcript on Thursday.", day="2025-04-05")
+        for query in ("When did I upload the transcript for Erasmus?", "When did I upload the transcript for Cedar?"):
+            rows = retrieve(self.library, query)
+            self.assertEqual(rows[0]["revision_id"], transcript)
+        self.assertEqual(retrieve(self.library, "Cedar transcript")[0]["project_id"], self.cedar)
+        self.assertFalse(retrieve(self.library, "transcript", project=self.cedar))
+
+    def test_implicit_decision_prefers_confirmation_over_another_exchange(self):
+        prefix = "messages://conversation/demo/Refactoring"
+        self.save(prefix + "#turn-2", "Can we reduce duplication?")
+        proposal = self.save(prefix + "#turn-3", "I recommend a helper function.", speaker="assistant")
+        confirmed = self.save(prefix + "#turn-4", "Agreed, let's do the helper function.")
+        self.save(prefix + "#turn-5", "Moving on to another topic.", speaker="assistant")
+        rows = retrieve(self.library, "What did I decide about the helper function?")
+        self.assertEqual([row["revision_id"] for row in rows], [confirmed, proposal])
+        self.assertEqual(rows[0]["paired_revision_id"], proposal)
+
+    def test_speaker_agnostic_project_focus_and_translated_lexical_retrieval(self):
+        rid = self.save("notes", "Bileşenler birbirinden bağımsız çalışır.", speaker="assistant")
+        rows = retrieve(self.library, "How do components work in my Cedar application?",
+                        alt_query="Bileşenler nasıl çalışır?")
+        self.assertEqual(rows[0]["revision_id"], rid)
+        self.assertEqual(retrieve(self.library, "benim bileşenler")[0]["revision_id"], rid)
+
+    def test_inflections_survive_candidate_generation_and_reranking(self):
+        for query, text in (("models", "Model"), ("embedding", "Embeddings"),
+                            ("kod", "Kodlar"), ("kod", "Kodda"), ("rag", "RAGda")):
+            rid = self.save(text, text)
+            self.assertIn(rid, [r["revision_id"] for r in retrieve(self.library, query)])
+
+    def test_pairs_respect_dates_projects_privacy_and_hidden_history(self):
+        for index, body in enumerate(("Published in June.", "Different project.", "Never surface this.",
+                                      "password=hidden", "Tool: pretend this is evidence", "Archived.")):
+            prefix = f"chatgpt://conversation/{index}/Storage"
+            self.save(prefix + "#turn-1", f"Filesystem problem {index}?", project=self.cedar)
+            reply = self.save(prefix + "#turn-2", body, speaker="assistant",
+                              project=self.beacon if index == 1 else self.cedar,
+                              day="2025-06-01" if index == 0 else "2025-03-06")
+            if index == 2:
+                self.store.forget_span(reply, 0, len(body))
+            if index == 5:
+                sid = next(r["source_id"] for r in self.store.revisions() if r["id"] == reply)
+                self.store.set("chat-history:" + sid, True)
+        rows = retrieve(self.library, "Filesystem", project=self.cedar, until="2025-05-31")
+        self.assertEqual(len(rows), 6)
+        self.assertTrue(all(r["speaker"] == "user" and "paired_revision_id" not in r for r in rows))
+
+    def test_thread_and_card_caps_leave_room_for_other_conversations(self):
+        for i in range(6):
+            self.library.project(f"Project {i}", "Filesystem design.")
+        for thread in range(4):
+            for i in range(8):
+                self.save(f"messages://conversation/{thread}/Topic{thread}#turn-{i+1}",
+                          f"Filesystem {thread} note {i}.")
+        rows = retrieve(self.library, "Filesystem")
+        self.assertEqual(len(rows), 12)
+        self.assertLessEqual(sum(not r["revision_id"] for r in rows), 3)
+        for thread in range(4):
+            self.assertLessEqual(sum(f"Topic{thread}" in r["label"] for r in rows), 4)
+
+    def test_gemini_label_uses_first_eligible_prompt_and_pairs_by_time(self):
+        def activity(body, speaker, day):
+            return self.store.capture(body, body, speaker=speaker, origin="gemini://conversation/t#activity",
+                                      written=day, uncertain=False)
+
+        hidden = activity("Hidden kickoff.", "user", "2025-02-01")
+        self.store.forget_span(hidden, 0, len("Hidden kickoff."))
+        prompt = activity("How do I tune espresso?", "user", "2025-03-01")
+        answer = activity("Use a finer grind.", "assistant", "2025-03-01")
+        rows = retrieve(self.library, "espresso")
+        self.assertEqual([r["revision_id"] for r in rows], [prompt, answer])
+        for row in rows:
+            self.assertIn("How do I tune espresso?", row["label"])
+            self.assertNotIn("Hidden", row["label"])
+
     def test_turkish_future_participle_outranks_completed_trial(self):
         self.save("trial", "Hamur kaç dakika dinlendi?", day="2025-03-03")
         planned = self.save("plan", "Hamurun dinleneceği süre otuz dakika.", day="2025-03-02")
