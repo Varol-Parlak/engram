@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from functools import lru_cache
 
-from . import ask_retrieval as excerpts, intelligence, model_settings
+from . import ask_retrieval as excerpts, contextual, intelligence, model_settings
 from .search import score
 from .store import digest
 from .threads import adjacent_turns, eligible_turns, thread_key, thread_title
@@ -26,6 +26,8 @@ class Evidence:
         self.plan = plan
         self.cards = {key: (title, pid, body) for key, title, pid, body in intelligence.cards(library)
                       if not plan.project or plan.project == pid}
+        self.contexts = {}
+        self.matched_contexts = set()
         self.focus_threads = set()
         self.links = defaultdict(list)
         for key in self.cards:
@@ -70,7 +72,17 @@ class Evidence:
             if text.strip() and self.store.ai_text(text) and excerpts._safe(text):
                 queries.append(text)
         with closing(VectorIndex(path, readonly=True)) as index:
-            return index.search_many(queries, allowed=allowed, guard=current)
+            @lru_cache(maxsize=256)
+            def contextual_hit(key, proof):
+                rid = key[2:]
+                row = index.db.execute("SELECT description FROM contexts WHERE target=? AND provenance=?",
+                                       (rid, proof)).fetchone()
+                if row and (ids := contextual.valid(self.store, rid, proof, row[0], self.row)):
+                    self.contexts[rid] = ids
+                    return True
+                return False
+
+            return index.search_many(queries, allowed=allowed, guard=current, context=contextual_hit)
 
     def card_allowed(self, key):
         p = self.plan
@@ -170,7 +182,11 @@ class Evidence:
         for key, offset, similarity in hits:
             if similarity < .46:
                 continue
-            if key.startswith("r:"):
+            if key.startswith("c:"):
+                self.matched_contexts.add(key[2:])
+                for rid in reversed(self.contexts.get(key[2:], ())):
+                    yield self.source(rid, 0, limit, limit)
+            elif key.startswith("r:"):
                 yield self.source(key[2:], offset, CHUNK_SIZE, limit)
             else:
                 yield from self.catalog([key], limit)
@@ -238,7 +254,11 @@ class Evidence:
         for hits in vectors:
             merge(self.semantic(hits, limit))
         for ident in sorted(best, key=lambda k: (k in exact, scores[k]), reverse=True):
-            yield best[ident]
+            row = best[ident]
+            ids = self.contexts.get(row["revision_id"], ())
+            if len(ids) == 2 and row["revision_id"] in self.matched_contexts:
+                row["context_revision_id"] = ids[0]
+            yield row
 
     def select(self, ranked, limit, count=12):
         selected, seen, turns_seen = [], set(), {}

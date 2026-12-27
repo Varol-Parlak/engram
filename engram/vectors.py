@@ -113,6 +113,10 @@ class VectorIndex:
                 CREATE TABLE IF NOT EXISTS records (
                     key TEXT PRIMARY KEY, digest TEXT NOT NULL, generation TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS contexts (
+                    target TEXT PRIMARY KEY, provenance TEXT NOT NULL, description TEXT NOT NULL,
+                    signature TEXT NOT NULL, vector BLOB NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS chunks (
                     key TEXT NOT NULL REFERENCES records(key) ON DELETE CASCADE,
                     offset INTEGER NOT NULL,
@@ -203,7 +207,7 @@ class VectorIndex:
                diverse=False) -> list[tuple[str, int, float]]:
         return self.search_many([query], limit, allowed=allowed, guard=guard, diverse=diverse)[0]
 
-    def search_many(self, queries, limit=120, *, allowed=None, guard=None, diverse=True):
+    def search_many(self, queries, limit=120, *, allowed=None, guard=None, diverse=True, context=None):
         """One embedding request and one ordered scan, with per-query diversity."""
         from . import local_model
         from .store import sensitive
@@ -218,7 +222,9 @@ class VectorIndex:
             FROM chunks JOIN records USING(key) WHERE vector IS NOT NULL AND
             (SELECT value FROM properties WHERE name='signature')=?
         """
-        if not self.db.execute("SELECT 1 " + eligible + " LIMIT 1", (signature,)).fetchone():
+        include = context and self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='contexts'").fetchone()
+        if not include and not self.db.execute("SELECT 1 " + eligible + " LIMIT 1", (signature,)).fetchone():
             return empty
         vectors = local_model.embed(list(queries), query=True)
         if len(vectors) != len(queries):
@@ -242,6 +248,16 @@ class VectorIndex:
         if guard and not guard():
             return empty
         results = [self._top(scored, limit, allowed, diverse) for scored in scores]
+        if include:
+            extras = [[] for _ in queries]
+            for rid, blob, proof in self.db.execute(
+                    "SELECT target,vector,provenance FROM contexts WHERE signature=?", (signature,)):
+                if len(blob) != layout.size:
+                    continue
+                values = layout.unpack(blob)
+                for vector, scored in zip(normalized, extras):
+                    scored.append((math.sumprod(vector, values), "c:"+rid, 0, proof))
+            results.extend(self._top(scored, limit, context, False) for scored in extras)
         return results if guard is None or guard() else empty
 
     @staticmethod

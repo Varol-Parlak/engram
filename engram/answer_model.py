@@ -280,6 +280,16 @@ def answer(question, sources, history, settings=model_settings.DEFAULT, *, plan=
             if key in seen or (kind == "inference" and (len(threads) < 2 or not verify)):
                 continue
             seen.add(key)
+            # A contextual reply alone can omit its subject. Include its sole
+            # antecedent in the same verification and citation contract.
+            if verify and kind == "fact" and len(citations) == 1:
+                row = originals[citations[0]["source"]]
+                parent = row.get("context_revision_id")
+                if parent and parent == row.get("paired_revision_id"):
+                    for number, original in ranked:
+                        if original.get("revision_id") == parent and number in visible:
+                            citations.append(dict(source=number, quote=visible[number]))
+                            break
             accepted.append(dict(text=text.strip(), kind=kind, citations=citations))
     if verify and accepted:
         return _verify(data, accepted, settings, plan.language)

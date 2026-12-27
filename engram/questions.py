@@ -48,7 +48,7 @@ def respond(database, question, project=None, since="", until="", history=(), ca
         if not current():
             return result("The library changed. Ask again to use the current evidence.")
         for row in response["sources"]:
-            for private in ("group", "anchor", "turn_digest", "thread_key", "offset"):
+            for private in ("group", "anchor", "turn_digest", "context_revision_id", "thread_key", "offset"):
                 row.pop(private, None)
         return response
 

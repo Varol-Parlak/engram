@@ -90,3 +90,5 @@ def restore_checked(store: Store, backup: Path) -> None:
             os.replace(staged, path)
         finally:
             Store.__init__(store, path)
+            from .intelligence import prune_excluded
+            prune_excluded(store)

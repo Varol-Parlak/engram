@@ -192,3 +192,5 @@ def set_history_sources(store, changed, *, hide, exchange=False):
                            ((sid,) for sid in changed))
         store.invalidate_ai()
     store.invalidate_index()
+    from .intelligence import prune_excluded
+    prune_excluded(store)

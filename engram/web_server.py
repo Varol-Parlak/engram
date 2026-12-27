@@ -602,8 +602,6 @@ class EngramService:
                 changed = chat_history.apply_history(self.store, self.library.projects, key=key,
                                                      enabled=enabled, exchange=exchange)
             chat_history.sync_chat_jobs(self.store)
-            if changed:
-                intelligence.prune_excluded(self.store)
         return changed
 
     def set_chat_history(self, key, enabled, exchange=None):

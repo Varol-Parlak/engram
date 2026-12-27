@@ -157,6 +157,31 @@ def adjacent_turns(store, revision_id, window=1) -> list[dict]:
     return result
 
 
+def prior_turns(store, revision_id, limit):
+    """Only follow explicit parents in branched exports, never a sibling by position."""
+    row = store.db.execute("SELECT origin FROM revisions WHERE id=?", (revision_id,)).fetchone()
+    if not row or not (key := thread_key(row[0])):
+        return []
+    index = _turns(store, key)
+    pos = index.positions.get(revision_id)
+    if pos is None or not _eligible_turn(store, index.rows[pos]):
+        return []
+    if not index.children:
+        prior = [t for t in adjacent_turns(store, revision_id, window=limit) if t["direction"] < 0]
+        if key.startswith("gemini::"):
+            # Positional order cannot disambiguate tied or estimated activity timestamps.
+            return [t for t in prior if t["paired"] and not t["uncertain"]]
+        return prior
+    prior, seen = [], {pos}
+    for _ in range(limit):
+        pos = index.messages.get(index.rows[pos]["parent_id"])
+        if pos is None or pos in seen or not (turn := _eligible_turn(store, index.rows[pos])):
+            break
+        prior.append(turn)
+        seen.add(pos)
+    return prior[::-1]
+
+
 def ordered_turns(turns, provider):
     if provider == "gemini":
         # Activity exports can arrive newest first or in overlapping date ranges.

@@ -65,6 +65,8 @@ def discard(store):
     if path.exists():
         with closing(VectorIndex(path)) as index:
             index.clear()
+            from . import contextual
+            contextual.prune(store, index)
 
 
 def _record_validator(library):
@@ -87,6 +89,8 @@ def prune_excluded(store):
     if path.exists():
         with closing(VectorIndex(path)) as index:
             index.prune(_record_validator(Library(store)))
+            from . import contextual
+            contextual.prune(store, index)
 
 
 def synchronize(path, records, limit=32, retry=False):
@@ -129,6 +133,8 @@ def index_batch(database, path, catalog, reconcile, retry=False, limit=48, epoch
         if retry:
             index.retry_failed()
         if reconcile:
+            from . import contextual
+            contextual.prune(store, index)
             # Release SQLite's read lock between batches. Holding a cursor
             # throughout a large import would block edits and privacy changes.
             digests = {}

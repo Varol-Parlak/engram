@@ -19,7 +19,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from unittest.mock import patch
 
-from engram import answer_model, fusion, query_planner, intelligence, local_model, model_settings, questions
+from engram import answer_model, contextual, fusion, query_planner, intelligence, local_model, model_settings, questions
 from engram.conversations import import_conversations
 from engram.library import Library
 from engram.search import fold
@@ -421,6 +421,10 @@ def run(*, live=False):
                 raise local_model.ModelError(f"Incomplete synthetic vector index: {stats}")
             report["index"] = dict(stats, seconds=round(perf_counter() - started, 3),
                                    embedding_model=local_model.EMBED_MODEL, answer_model=model_settings.DEFAULT.model)
+            # Simulate a partially completed backfill across all short threads.
+            targets = [rid for name, rid in revisions.items() if THREADS[name.split("/")[0]][1] is None]
+            report["contextual"] = dict(considered=len(targets),
+                                        indexed=sum(contextual.generate(database, rid) for rid in targets))
             report["offline_live_cases"] = _report([row for case, row in zip(CASES, offline) if case.live])
             report["live"] = _report([_run_case(database, case, revisions, live=True) for case in CASES if case.live])
         return report
