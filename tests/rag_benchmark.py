@@ -66,6 +66,10 @@ ORE = Fact("atolye/ore", "Children run the workshop safely if we weight each dis
            ("pumice",))
 SUGGESTION = Fact("lantern/suggestion", "For the lantern assembly, I suggest a cotton wick as a trial.",
                   ("cotton",))
+POOL = Fact("service/pool", "Set pool_size=15 and max_overflow=5.", ("15", "pool_size=15"))
+TRANSCRIPT = Fact("erasmus/upload", "Uploaded the signed transcript on Tuesday.", ("Tuesday",))
+HELPER = Fact("service/confirm", "Agreed, let's do the helper function.", ("helper function",))
+WAL = Fact("service/wal", "Use **SQLite** in\nWAL mode.", ("WAL",))
 
 
 LONG_HISTORY = (
@@ -100,10 +104,16 @@ CASES = (
     Case("unknown-topic", "en", "Which ultraviolet spectrometer measured the xenolith?", ()),
     Case("unknown-detail", "en", "Which grant funded the paper glider workshop?", (), live=True),
     Case("unknown-detail-turkish", "tr", "Seramik sergisinin bilet fiyatı kaç liraydı?", (), live=True),
+    Case("split-prompt-reply", "en", "What pool_size was recommended for my FastAPI service?", (POOL,), live=True),
+    Case("title-context", "en", "When did I upload the transcript for Erasmus?", (TRANSCRIPT,), live=True),
+    Case("confirmed-suggestion", "en", "What did I decide about a helper function?", (HELPER,), live=True),
+    Case("markdown-reply", "en", "Which SQLite journal mode did the assistant recommend?", (WAL,), live=True),
 )
 
 
 THREADS = {
+    "service": ("API architecture", None),
+    "erasmus": ("Erasmus Application Documents", None),
     "lantern": ("Lantern festival planning", (
         ("folding tables", "drying racks", "protective mats", "display frames"),
         ("repaint the legs", "number the shelves", "wipe down the surface", "fold them for storage"),
@@ -149,6 +159,18 @@ def _long_turn(fact):
 
 
 EXTRAS = (
+    ("service/question", "user", "2025-05-01", "How should I configure connection pooling for my FastAPI service?"),
+    (POOL.turn, "assistant", "2025-05-02", POOL.sentence + "\n\n- Recycle connections every 1800s."),
+    ("service/propose", "assistant", "2025-05-03", "I recommend a helper function."),
+    (HELPER.turn, "user", "2025-05-04", HELPER.sentence),
+    ("service/local", "user", "2025-05-05", "What about journal mode for the local copy?"),
+    (WAL.turn, "assistant", "2025-05-06", WAL.sentence),
+    ("erasmus/start", "user", "2025-05-01", "Which documents should I collect?"),
+    ("erasmus/list", "assistant", "2025-05-02", "Get a transcript and language certificate."),
+    ("erasmus/check", "user", "2025-05-03", "Can I use a scan?"),
+    ("erasmus/scan", "assistant", "2025-05-04", "Check whether a signature is required."),
+    ("erasmus/next", "assistant", "2025-05-05", "Did the portal accept it?"),
+    (TRANSCRIPT.turn, "user", "2025-05-06", TRANSCRIPT.sentence),
     (WICK.turn, "user", "2025-02-12", _long_turn(WICK)),
     (BAKE.turn, "assistant", "2025-02-13", _long_turn(BAKE)),
     (RAIN.turn, "user", "2025-03-13", RAIN.sentence),
@@ -177,10 +199,10 @@ def _seed(database):
     """Import normal thread turns and resolve their benchmark names to revision IDs."""
     export = database.parent / "conversations.json"
     documents, origins = [], {}
-    for thread, (title, _) in THREADS.items():
+    for thread, (title, filler) in THREADS.items():
         turns = [(f"{thread}/{index}", "user" if index % 2 == 0 else "assistant",
                   f"2025-{2 + index // 8:02d}-{2 * (index % 8) + 1:02d}", _filler(thread, index))
-                 for index in range(24)]
+                 for index in range(24 if filler else 0)]
         turns.extend(record for record in EXTRAS if record[0].startswith(thread + "/"))
         turns.sort(key=lambda record: record[2])
         messages = []
@@ -263,7 +285,8 @@ def _run_case(database, case, revisions, *, live):
                 patch.object(questions.answer_model, "answer", side_effect=answer):
             response = questions.respond(database, case.question, **options)
     else:
-        with patch.object(questions.answer_model, "answer", return_value=[]):
+        with patch.object(questions.answer_model, "translated_query", return_value=""), \
+                patch.object(questions.answer_model, "answer", return_value=[]):
             response = questions.respond(database, case.question, **options)
     rows = response["sources"]
     ranks = [_fact_rank(fact, rows, revisions) for fact in case.facts]
