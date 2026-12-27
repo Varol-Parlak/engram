@@ -256,6 +256,14 @@ class AskRetrievalTests(unittest.TestCase):
         rid = self.save("other", "The picnic starts at noon.")
         self.assertEqual(retrieve(self.library, "When is launch?", semantic=[(f"r:{rid}", 0, 0.45)]), [])
 
+    def test_conditional_followup_prefers_a_plan_to_a_similar_general_record(self):
+        plan = self.save("plan", "If it storms, use the gravel track.")
+        usual = self.save("usual", "The valley is our usual path.")
+        self.save("noise", "If the laptop breaks, call the help desk.")
+        rows = retrieve(self.library, "Yağmur yağarsa hangi yolu kullanalım?",
+                        semantic=[("r:" + usual, 0, .66), ("r:" + plan, 0, .61)])
+        self.assertEqual([r["revision_id"] for r in rows], [plan, usual])
+
     def test_project_overview_and_scoped_project_queries(self):
         self.save("chat1", "Give me some coding projects and things I should try.")
         self.save("chat2", "Indoor lighting notes for some projects.")

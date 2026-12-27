@@ -17,6 +17,7 @@ _MAX_SOURCES = 12
 HISTORY_LIMIT = 32
 _WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)?")
 _IDENTIFIER = re.compile(r"\b[^\W_]+(?:_[^\W_]+)+\b")
+_CONDITIONAL = re.compile(r"\b(?:if|unless|in case|eger|\w{2,}(?:irse|ursa|arsa|erse))\b")
 _FILLER = frozenset("""
     a about an and are as at be been can could did do does for from had has have how i if
     in is it its me my of on or our please say said show tell that the their them then
@@ -316,7 +317,10 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
 
     focus = {project} if project else set(named)
     query = " ".join(filter(None, (current_terms, context)))
-    alt_query = _terms(alt_query) if alt_query and _safe(alt_query) and store.ai_text(alt_query) else ""
+    if not alt_query or not _safe(alt_query) or not store.ai_text(alt_query):
+        alt_query = ""
+    conditional = _CONDITIONAL.search(normalized) or _CONDITIONAL.search(fold(alt_query))
+    alt_query = _terms(alt_query)
     window_terms = " ".join(filter(None, (query, alt_query)))
     role = "assistant" if _ASSISTANT.search(normalized) else "user" if _USER.search(normalized) else ""
     # A bare project name or recency request can use scoped revisions whose text
@@ -531,6 +535,10 @@ def retrieve(library, question: str, *, project=None, since="", until="", histor
             source_text = _revision_excerpt(row, passage, excerpt_limit, window_terms)
             associated_item = link[0] if link and link[2].strip() in source_text else None
             relevance = matching + 2 * similarity + (1.2 if focused else 0) + (row["speaker"] == role)
+            # Conditions often survive translation better than subject terms.
+            # Only boost already eligible passages, never retrieve on "if" alone.
+            if conditional and _CONDITIONAL.search(fold(passage)):
+                relevance += 1.0
             if associated_item in superseded:
                 origin += " · Superseded decision"
             add(_source(origin, source_text, row["speaker"], row["written"], rid, pid, associated_item),
