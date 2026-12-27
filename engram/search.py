@@ -155,7 +155,9 @@ def _forms(word: str, minimum: int = 3) -> set[str]:
     return forms
 
 
-def _concept_forms(word: str, forms: set[str]) -> set[str]:
+def _concept_forms(word: str, forms: set[str] | None = None) -> set[str]:
+    if forms is None:
+        forms = _forms(word)
     return forms | _strip_suffixes(word, ("inca", "ince", "unca", "unce", "iyorlar", "uyorlar"))
 
 
@@ -179,7 +181,7 @@ def _query_features(query: str, semantic: bool) -> tuple[dict[str, set[str]], di
     if not semantic:
         return words, {}
 
-    forms = tuple(_concept_forms(word, words[word] if word in words else _forms(word)) for word in tokens)
+    forms = tuple(_concept_forms(word, words.get(word)) for word in tokens)
     concepts = {concept: 0.8 + 0.2 * (length - 1) for concept, length in _concepts(forms).items()}
     if "for" in tokens:
         # In "feature for project", the feature is the main search intent.

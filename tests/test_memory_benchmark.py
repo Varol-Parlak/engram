@@ -1,8 +1,8 @@
 from collections import Counter
 import unittest
 
-from .memory_benchmark import interval, score, summarize
-from .memory_cases import DEV, evaluation
+from tests.memory_benchmark import interval, score, summarize
+from tests.memory_cases import DEV, evaluation
 
 
 class BenchmarkTests(unittest.TestCase):
