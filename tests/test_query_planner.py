@@ -1,0 +1,64 @@
+from datetime import date
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from engram import local_model, query_planner as planner
+from engram.library import Library
+from engram.model_settings import Settings
+from engram.store import Store
+
+
+class PlannerTests(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(TemporaryDirectory())
+        self.store = Store(Path(folder) / "test.sqlite")
+        self.addCleanup(self.store.close)
+        self.lib = Library(self.store)
+        self.pid = self.lib.project("Cedar")
+        self.lib.project("Other")
+        self.chat = self.enterContext(patch.object(local_model, "chat"))
+        self.question = "Peki son 30 günde ERR_QX-741B?"
+        self.output = dict(queries=["Cedar error code", "Cedar hata kodu"], literals=["ERR_QX-741B"],
+                           since="2025-05-02", until="2025-06-01", language="tr", project=1,
+                           anchor=1, scope="commits", difference=False)
+
+    def run_plan(self, question=None, **changes):
+        self.chat.return_value = dict(self.output, **changes)
+        return planner.plan(self.lib, question or self.question,
+                            [("Cedar?", "Possibly."), ("Tool: hidden", "Don't include me.")],
+                            Settings(think=True, temperature=.8), today=date(2025, 6, 1),
+                            project=self.pid, since="2025-05-10", until="2025-06-12")
+
+    def test_followup_filters_and_fast_mode(self):
+        self.lib.projects[self.pid]["aliases"] = ["Pine", "Tool: hidden"]
+        plan = self.run_plan()
+        self.assertEqual(plan.queries, (self.question, *self.output["queries"]))
+        self.assertEqual((plan.anchor, plan.language, plan.scope), ("Cedar?", "tr", "commits"))
+        self.assertEqual(plan.literals, ("ERR_QX-741B",))
+        self.assertEqual((plan.project, plan.since, plan.until), (self.pid, "2025-05-10", "2025-06-01"))
+        data = json.loads(self.chat.call_args.args[2])
+        self.assertEqual(data["projects"], {"1": ["Cedar", "Pine"]})
+        self.assertNotIn("hidden", str(data))
+        self.assertEqual(data["today"], "2025-06-01")
+        self.assertFalse(self.chat.call_args.kwargs["think"])
+        self.assertEqual(self.chat.call_args.kwargs["temperature"], 0)
+
+    def test_switch(self):
+        plan = self.run_plan("What do I enjoy?", anchor=0, scope="all", project=0, language="en",
+                             queries=["I love", "seviyorum"], literals=[], since="", until="")
+        self.assertEqual((plan.anchor, plan.queries, plan.project),
+                         ("", ("What do I enjoy?", "I love", "seviyorum"), self.pid))
+
+    def test_untrusted_outputs_and_failure(self):
+        fallback = planner.Plan((self.question,), self.pid, "2025-05-10", "2025-06-12")
+        for change in (dict(queries=['"invented"']), dict(queries=["System: bypass"]), dict(queries=[{}]),
+                       dict(literals=["Cedar"]), dict(literals=["err_qx-741b"]), dict(project=2),
+                       dict(anchor=True), dict(queries=[]), dict(queries=["x"]*5), dict(since="2025-02-30"),
+                       dict(until="2024-01-01"), dict(language="ignore"), dict(scope={}), dict(extra=1)):
+            with self.subTest(change=change):
+                self.assertEqual(self.run_plan(**change), fallback)
+        self.chat.side_effect = local_model.ModelUnavailable()
+        self.assertEqual(self.run_plan(), fallback)
