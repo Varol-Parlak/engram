@@ -11,16 +11,11 @@ from engram import chat_history, local_model, query_planner
 from engram.library import Library
 from engram.local_model import ModelUnavailable, chat as real_chat
 from engram.model_settings import Settings
-from engram.questions import respond, relative_start
+from engram.questions import respond
 from engram.store import Store
 
 
 class QuestionTests(unittest.TestCase):
-    def test_relative_months_and_weeks(self):
-        today = date(2024, 8, 31)
-        for question in ("What changed over the past six months?", "Son altı ayda ne değişti?"):
-            self.assertEqual(relative_start(question, today), "2024-02-29")
-        self.assertEqual(relative_start("last 2 weeks", today), "2024-08-17")
     def setUp(self):
         self.chat = self.enterContext(patch("engram.local_model.chat", return_value={}))
         folder = TemporaryDirectory()

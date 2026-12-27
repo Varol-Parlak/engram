@@ -73,7 +73,7 @@ WAL = Fact("service/wal", "Use **SQLite** in\nWAL mode.", ("WAL",))
 
 
 LOVE = Fact("studio/love", "I love building robots and want to pursue robotics.", ("robot", "robotics"))
-PURSUIT = Fact("club/pursuit", "I spend every weekend building robots at the robotics club.", ("robot", "robots", "robotics"))
+PURSUIT = Fact("club/pursuit", "I spend every weekend building robots at the robotics club.", ("robot", "robots", "robotics", "robotik", "robotlar", "robotlarla"))
 CODE = Fact("service/fault", "Resolve ERR_QX-741B by flushing the spool.", ("spool",))
 SUBJECT = Fact("weaving/start", "Have you tried tablet weaving?", ("weaving",))
 PRONOUN = Fact("weaving/reply", "I love it.", ("love", "weaving"))

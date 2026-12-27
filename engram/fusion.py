@@ -26,6 +26,7 @@ class Evidence:
         self.plan = plan
         self.cards = {key: (title, pid, body) for key, title, pid, body in intelligence.cards(library)
                       if not plan.project or plan.project == pid}
+        self.focus_threads = set()
         self.links = defaultdict(list)
         for key in self.cards:
             if key.startswith("i:"):
@@ -113,6 +114,8 @@ class Evidence:
             pid = self.plan.project or (self.cards["i:"+item][1] if item else None)
             if not pid and row["root"].startswith("project:"):
                 pid = row["root"][8:]
+            if not pid and key in self.focus_threads:
+                pid = self.plan.focus
             if item in self.superseded:
                 label += " · Superseded decision"
             source = excerpts._source(label, text, row["speaker"], row["written"], rid, pid, item)
@@ -205,21 +208,33 @@ class Evidence:
                     break
 
         p = self.plan
+        if p.focus and not p.project and p.focus in self.library.projects:
+            record = self.library.projects[p.focus]
+            for name in (record["name"], *record["aliases"]):
+                if not name or not self.store.ai_text(name) or not excerpts._safe(name):
+                    continue
+                for row in self.lexical(name, limit):
+                    if row and row.get("thread_key") and normalized(name) in normalized(row["text"]):
+                        self.focus_threads.add(row["thread_key"])
         for literal in p.literals:
             merge(self.literal(literal, limit), literal=True)
         if p.scope in {"recent", "commits"}:
-            merge(self.source(rid, 0, limit, limit) for rid, in self.store.db.execute(
+            recent = (self.source(rid, 0, limit, limit) for rid, in self.store.db.execute(
                 "SELECT id FROM revisions ORDER BY written DESC,rowid DESC"))
+            merge(r for r in recent if r and (not p.focus or r["project_id"] == p.focus))
         for query in p.queries:
             if p.scope != "projects" or p.since or p.until:
-                merge(self.lexical(query, limit))
+                results = self.lexical(query, limit)
+                if p.focus:
+                    results = sorted((r for r in results if r), key=lambda r: r["project_id"] != p.focus)
+                merge(results)
             matches = sorted(((score(query, body), key) for key, (_, _, body) in self.cards.items()), reverse=True)
             keys = [key for value, key in matches if value]
             related = [other["id"] for key in keys if key.startswith("i:")
                        for _, other in self.library.neighbors(key[2:])]
             merge(self.catalog(keys + ["i:" + item for item in related], limit))
-        if p.scope == "projects" or p.project:
-            merge(self.catalog([k for k in self.cards if k.startswith("p:")], limit))
+        if p.scope == "projects" or ((p.project or p.focus) and p.scope == "recent"):
+            merge(self.catalog([k for k in self.cards if k.startswith("p:") and (not p.focus or k == "p:"+p.focus)], limit))
         for hits in vectors:
             merge(self.semantic(hits, limit))
         for ident in sorted(best, key=lambda k: (k in exact, scores[k]), reverse=True):

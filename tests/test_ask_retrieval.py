@@ -64,7 +64,7 @@ class AskRetrievalTests(unittest.TestCase):
         self.save("other-topic", "Cedar maps use a new color palette.", project=self.cedar, day="2025-04-05")
         self.save("other", "A new backup is planned.", project=self.beacon, day="2025-04-06")
         rows = retrieve(self.library, "Peki en son ne?",
-                        history=[("Harita yedekleme", "Invented answer about Beacon")])
+                        queries=("incremental backup",), project=self.cedar)
         self.assertEqual(rows[0]["revision_id"], newest)
         self.assertTrue(all(row["project_id"] == self.cedar for row in rows))
 
@@ -73,15 +73,8 @@ class AskRetrievalTests(unittest.TestCase):
                           project=self.cedar)
         match = self.save("restore", "The restore drill timing was twenty minutes.", project=self.cedar)
         outside = self.save("other-restore", "The restore drill timing was twelve minutes.", project=self.beacon)
-        history = [("What is the Cedar backup rotation schedule for monthly offline storage media?", "Monthly.")]
-        history.extend([
-            ("And the latest?", "An incremental backup completed."),
-            ("What about that?", "It has been documented."),
-            ("Peki sonra?", "Yeni bir plan yapıldı."),
-            ("And then?", "There was another update."),
-            ("Peki o?", "Bu da belgelendi."),
-        ])
-        rows = retrieve(self.library, "What about its restore drill timing?", history=history)
+        rows = retrieve(self.library, "What about its restore drill timing?",
+                        queries=("restore drill", "backup rotation"), project=self.cedar)
         ids = [row["revision_id"] for row in rows]
         self.assertEqual(ids[0], match)
         self.assertIn(stale, ids)
@@ -111,7 +104,7 @@ class AskRetrievalTests(unittest.TestCase):
         answer = "Set pool_size=15 and max_overflow=5.\n\n- Recycle connections every 1800s."
         q = self.save(prefix + "#turn-5", prompt)
         a = self.save(prefix + "#turn-6", answer, speaker="assistant")
-        rows = retrieve(self.library, "What pool_size was recommended for my FastAPI service?")
+        rows = retrieve(self.library, "What pool_size was recommended for my FastAPI service?", literals=("pool_size",))
         self.assertEqual([(r["revision_id"], r["text"]) for r in rows], [(a, answer), (q, prompt)])
         self.assertEqual([r["paired_revision_id"] for r in rows], [q, a])
         self.assertEqual(rows[0]["label"], "ChatGPT / Deploying services / Turn 6")
@@ -137,9 +130,9 @@ class AskRetrievalTests(unittest.TestCase):
         transcript = self.save(prefix + "#turn-6", "Uploaded the signed transcript on Tuesday.")
         self.save("another", "Uploaded the signed transcript on Thursday.", day="2025-04-05")
         for query in ("When did I upload the transcript for Erasmus?", "When did I upload the transcript for Cedar?"):
-            rows = retrieve(self.library, query)
+            rows = retrieve(self.library, query, focus=self.cedar if "Cedar" in query else None, queries=("transcript",))
             self.assertEqual(rows[0]["revision_id"], transcript)
-        self.assertEqual(retrieve(self.library, "Cedar transcript")[0]["project_id"], self.cedar)
+        self.assertEqual(retrieve(self.library, "Cedar transcript", focus=self.cedar, queries=("transcript",))[0]["project_id"], self.cedar)
         self.assertFalse(retrieve(self.library, "transcript", project=self.cedar))
 
     def test_implicit_decision_prefers_confirmation_over_another_exchange(self):
@@ -148,14 +141,14 @@ class AskRetrievalTests(unittest.TestCase):
         proposal = self.save(prefix + "#turn-3", "I recommend a helper function.", speaker="assistant")
         confirmed = self.save(prefix + "#turn-4", "Agreed, let's do the helper function.")
         self.save(prefix + "#turn-5", "Moving on to another topic.", speaker="assistant")
-        rows = retrieve(self.library, "What did I decide about the helper function?")
+        rows = retrieve(self.library, "What did I decide about the helper function?", queries=("agreed",))
         self.assertEqual([row["revision_id"] for row in rows], [confirmed, proposal])
         self.assertEqual(rows[0]["paired_revision_id"], proposal)
 
     def test_speaker_agnostic_project_focus_and_translated_lexical_retrieval(self):
         rid = self.save("notes", "Bileşenler birbirinden bağımsız çalışır.", speaker="assistant")
         rows = retrieve(self.library, "How do components work in my Cedar application?",
-                        alt_query="Bileşenler nasıl çalışır?")
+                        queries=("Bileşenler nasıl çalışır?", "birbirinden bağımsız"))
         self.assertEqual(rows[0]["revision_id"], rid)
         self.assertEqual(retrieve(self.library, "benim bileşenler")[0]["revision_id"], rid)
 
@@ -213,7 +206,7 @@ class AskRetrievalTests(unittest.TestCase):
     def test_turkish_future_participle_outranks_completed_trial(self):
         self.save("trial", "Hamur kaç dakika dinlendi?", day="2025-03-03")
         planned = self.save("plan", "Hamurun dinleneceği süre otuz dakika.", day="2025-03-02")
-        rows = retrieve(self.library, "Hamur kaç dakika dinlenecek?")
+        rows = retrieve(self.library, "Hamur kaç dakika dinlenecek?", queries=("dinleneceği süre", "dinlenme süresi"))
         self.assertEqual(rows[0]["revision_id"], planned)
 
     def test_broad_activity_request_respects_the_date_range(self):
@@ -221,7 +214,7 @@ class AskRetrievalTests(unittest.TestCase):
         older = self.save("mid", "The list uses headings.", day="2025-03-01")
         newest = self.save("later", "The table has wider margins.", day="2025-03-08")
         for question in ("What changed over the past six months?", "Son altı ayda ne değişti?"):
-            rows = retrieve(self.library, question, since="2025-02-01", until="2025-04-01")
+            rows = retrieve(self.library, question, scope="recent", since="2025-02-01", until="2025-04-01")
             self.assertEqual([row["revision_id"] for row in rows], [newest, older])
 
     def test_commit_question_returns_in_scope_git_evidence_with_readable_provenance(self):
@@ -233,7 +226,7 @@ class AskRetrievalTests(unittest.TestCase):
                   project=self.cedar, speaker="reference", day="2025-02-20")
         self.save("README.md", "The latest Git commit added a new menu.",
                   project=self.cedar, speaker="reference")
-        rows = retrieve(self.library, "What are the latest Git commits?", project=self.cedar,
+        rows = retrieve(self.library, "What are the latest Git commits?", scope="commits", project=self.cedar,
                         since="2025-03-01", until="2025-03-31")
         self.assertEqual([row["revision_id"] for row in rows], [commit])
         self.assertEqual((rows[0]["label"], rows[0]["text"]), ("Cedar / Git commit", body))
@@ -247,7 +240,7 @@ class AskRetrievalTests(unittest.TestCase):
                            project=self.cedar, speaker="reference")
         readme = self.save("README.md", "\n".join(f"Readme paragraph {n}" for n in range(150)),
                            project=self.cedar, speaker="reference", day="2025-03-07")
-        rows = retrieve(self.library, "What changed?", project=self.cedar,
+        rows = retrieve(self.library, "What changed?", scope="recent", project=self.cedar,
                         since="2025-03-01", until="2025-03-31")
         self.assertIn(commit, [row["revision_id"] for row in rows])
         self.assertLessEqual(sum(row["revision_id"] == readme for row in rows), 2)
@@ -261,7 +254,7 @@ class AskRetrievalTests(unittest.TestCase):
         usual = self.save("usual", "The valley is our usual path.")
         self.save("noise", "If the laptop breaks, call the help desk.")
         rows = retrieve(self.library, "Yağmur yağarsa hangi yolu kullanalım?",
-                        semantic=[("r:" + usual, 0, .66), ("r:" + plan, 0, .61)])
+                        queries=("storms gravel track",), semantic=[("r:" + usual, 0, .66), ("r:" + plan, 0, .61)])
         self.assertEqual([r["revision_id"] for r in rows], [plan, usual])
 
     def test_project_overview_and_scoped_project_queries(self):
@@ -270,15 +263,15 @@ class AskRetrievalTests(unittest.TestCase):
         cedar_note = self.save("note", "Offline compass works nicely.", project=self.cedar)
 
         for question in ("tell me things about some of my projects", "projelerim hakkında bilgi ver"):
-            rows = retrieve(self.library, question)
+            rows = retrieve(self.library, question, scope="projects")
             self.assertEqual({r["project_id"] for r in rows}, {self.cedar, self.beacon})
             self.assertTrue(all(r["speaker"] == "project" for r in rows))
 
-        scoped = retrieve(self.library, "tell me about my Cedar project")
+        scoped = retrieve(self.library, "tell me about my Cedar project", scope="recent", project=self.cedar)
         self.assertIn(cedar_note, [r["revision_id"] for r in scoped])
         self.assertTrue(any(r["speaker"] == "project" and r["project_id"] == self.cedar for r in scoped))
 
-        filtered = retrieve(self.library, "tell me about my indoor projects")
+        filtered = retrieve(self.library, "tell me about my indoor projects", scope="projects")
         self.assertEqual(filtered[0]["speaker"], "project")
         self.assertEqual(filtered[0]["project_id"], self.beacon)
 
