@@ -95,5 +95,7 @@ class ThreadTests(unittest.TestCase):
                          [(prompt, True), (next_turn, False)])
         uncertain = activity("uncertain", "assistant", "2025-04-03", uncertain=True)
         self.assertFalse(adjacent_turns(self.store, uncertain)[0]["paired"])
+        activity("unrelated", "user", "2025-04-01", uncertain=True)
+        self.assertEqual([r["id"] for r in adjacent_turns(self.store, reply) if r["paired"]], [prompt])
         activity("ambiguous", "user", "2025-04-01")
         self.assertFalse(any(r["paired"] for r in adjacent_turns(self.store, reply)))

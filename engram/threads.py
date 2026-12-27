@@ -1,6 +1,7 @@
 """Read-only transcripts for locally imported conversation turns."""
 
 import re
+from collections import defaultdict
 from urllib.parse import unquote
 
 
@@ -26,8 +27,33 @@ def thread_key(origin: str, source_id="") -> str | None:
     return None
 
 
+class _ThreadIndex:
+    """Metadata only. Recheck eligibility and fetch current bodies on every use."""
+
+    def __init__(self, rows, gemini):
+        self.rows = rows
+        self.positions = {}
+        self.messages = {}
+        self.children = {}
+        self.stamps = defaultdict(list)
+        for i, row in enumerate(rows):
+            self.positions[row["id"]] = i
+            if row["message_id"]:
+                self.messages[row["message_id"]] = i
+            if row["parent_id"]:
+                self.children.setdefault(row["parent_id"], i)
+            if gemini and not row["uncertain"]:
+                self.stamps[row["written"]].append(i)
+
+
 def _turns(store, key):
     """Use the origin index even if the title has changed since import."""
+    # Embedding batches visit many turns from one conversation consecutively.
+    # Retain only that thread. Invalidate on local or external writes.
+    version = key, store.db.total_changes, store.db.execute("PRAGMA data_version").fetchone()[0]
+    cached = getattr(store, "_thread_index", None)
+    if cached is not None and cached[0] == version:
+        return cached[1]
     provider, thread = key.split("::", 1)
     prefix = f"{provider}://conversation/{thread}"
     # Both '#' (untitled) and '/' (titled) sort below '0'. Check the exact
@@ -44,7 +70,9 @@ def _turns(store, key):
         turns.sort(key=lambda r: (r["written"], r["speaker"] != "user"))
     else:
         turns.sort(key=lambda r: int(r["origin"].rsplit("-", 1)[1]))
-    return turns
+    index = _ThreadIndex(turns, provider == "gemini")
+    store._thread_index = version, index
+    return index
 
 
 def _eligible_turn(store, row):
@@ -61,7 +89,7 @@ def _eligible_turn(store, row):
 
 def eligible_turns(store, key):
     """Yield complete, eligible turns in conversation order."""
-    for row in _turns(store, key):
+    for row in _turns(store, key).rows:
         if turn := _eligible_turn(store, row):
             yield turn
 
@@ -71,24 +99,27 @@ def adjacent_turns(store, revision_id, window=1) -> list[dict]:
     origin = store.db.execute("SELECT origin FROM revisions WHERE id=?", (revision_id,)).fetchone()
     if not origin or not (key := thread_key(origin[0])) or window < 1:
         return []
-    turns = _turns(store, key)
-    anchor = next((i for i, r in enumerate(turns) if r["id"] == revision_id), None)
+    index = _turns(store, key)
+    turns = index.rows
+    anchor = index.positions.get(revision_id)
     if anchor is None or not _eligible_turn(store, turns[anchor]):
         return []
 
     gemini = key.startswith("gemini::")
     selected = turns[anchor]
-    if gemini:
-        same_time = [r for r in turns if r["written"] == selected["written"] and not r["uncertain"]]
-        pair = len(same_time) == 2 and {r["speaker"] for r in same_time} == {"user", "assistant"}
+    partner = None
+    if gemini and not selected["uncertain"]:
+        same_time = index.stamps[selected["written"]]
+        if len(same_time) == 2 and {turns[i]["speaker"] for i in same_time} == {"user", "assistant"}:
+            partner = next(i for i in same_time if i != anchor)
 
     def step(i, direction):
         row = turns[i]
         if not gemini:
             if direction < 0 and row["parent_id"]:
-                return next((j for j, r in enumerate(turns) if r["message_id"] == row["parent_id"]), None)
+                return index.messages.get(row["parent_id"])
             if direction > 0 and row["message_id"]:
-                child = next((j for j, r in enumerate(turns) if r["parent_id"] == row["message_id"]), None)
+                child = index.children.get(row["message_id"])
                 if child is not None:
                     return child
         j = i + direction
@@ -113,11 +144,16 @@ def adjacent_turns(store, revision_id, window=1) -> list[dict]:
             seen.add(i)
             paired = distance == 1 and selected["speaker"] != turn["speaker"]
             if gemini:
-                paired = paired and pair and turns[i] in same_time and selected in same_time
+                paired = i == partner
             turn.update(direction=direction, paired=paired)
             result.append(turn)
         if direction < 0:
             result.reverse()
+    # A turn with an uncertain timestamp can sort between a confirmed pair.
+    if partner is not None and partner not in seen and (turn := _eligible_turn(store, turns[partner])):
+        direction = -1 if partner < anchor else 1
+        turn.update(direction=direction, paired=True)
+        result.insert(0 if direction == -1 else len(result), turn)
     return result
 
 
