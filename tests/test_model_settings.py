@@ -29,7 +29,7 @@ class ModelSettingsTests(unittest.TestCase):
             try:
                 self.assertEqual(models.Settings.from_store(store), custom)
                 self.assertNotIn("num_gpu", custom.options(500))
-                self.assertEqual(local_model.EMBED_MODEL, "nomic-embed-text:latest")
+                self.assertEqual(local_model.EMBED_MODEL, "qwen3-embedding:0.6b")
                 store.set("generation_settings", {"num_batch": "broken"})
                 self.assertEqual(models.Settings.from_store(store), models.DEFAULT)
             finally:

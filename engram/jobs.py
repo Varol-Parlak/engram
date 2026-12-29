@@ -124,12 +124,12 @@ class LocalJobs:
             self.embedding.ready("Waiting")
             self.app.index_progress = 0
             if self.app.local_ai:
-                self.app.ai_status = "Nomic · Waiting for local index"
+                self.app.ai_status = f"{local_model.embed_label()} · Waiting for local index"
 
     def reindex(self):
         self.retry_vectors = self.dirty = True
         self.embedding.ready("Queued")
-        self.app.ai_status = "Nomic · Embeddings queued"
+        self.app.ai_status = f"{local_model.embed_label()} · Embeddings queued"
 
     def retry(self, revision_id=None, operation=None):
         self.queue.retry(revision_id, operation)
@@ -215,7 +215,7 @@ class LocalJobs:
             self.added_cards.clear()
             self.retry_vectors = self.dirty = False
             self.embedding.state = "Indexing"
-            app.ai_status = "Nomic · Indexing locally…"
+            app.ai_status = f"{local_model.embed_label()} · Indexing locally…"
             return self.active
 
         if can_context and not (self.dirty or self.pending or self.continuation) and _idle():
@@ -300,7 +300,8 @@ class LocalJobs:
             if stale or paused or work.epoch != store.ai_epoch():
                 self.dirty = True
                 if not self.retry_vectors:
-                    app.ai_status = "Nomic · Indexing paused" if paused else "Nomic · Waiting for local index"
+                    label = local_model.embed_label()
+                    app.ai_status = f"{label} · Indexing paused" if paused else f"{label} · Waiting for local index"
                 return
             if isinstance(result, Exception):
                 if isinstance(result, ModelUnavailable):
@@ -319,7 +320,7 @@ class LocalJobs:
                 app.index_progress = round(indexed * 100 / total) if total else 0
                 self.embedding.ready((f"{indexed}/{total} passages indexed" if total else "Ready")
                                      + (f" · {result['failed']} need retry" if result["failed"] else ""))
-            app.ai_status = f"Nomic · {self.embedding.state}"
+            app.ai_status = f"{local_model.embed_label()} · {self.embedding.state}"
             return
 
         claim = work.claim

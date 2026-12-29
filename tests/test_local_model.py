@@ -26,14 +26,15 @@ class LocalModelTests(unittest.TestCase):
         self.enterContext(patch.object(local_model, "chat_capabilities", return_value=["completion"]))
 
     def test_embeddings_use_explicit_task_prefixes(self):
-        with patch.object(local_model, "_post", return_value={"embeddings": [[1, 0.5]]}) as post:
+        with patch.object(local_model, "EMBED_MODEL", "nomic-embed-text:latest"), \
+                patch.object(local_model, "_post", return_value={"embeddings": [[1, 0.5]]}) as post:
             self.assertEqual(local_model.embed(["Cedar"], query=True), [[1.0, 0.5]])
             self.assertEqual(local_model.embed(["Cedar"]), [[1.0, 0.5]])
         self.assertEqual([call.args[0] for call in post.call_args_list], ["/api/embed"] * 2)
         self.assertEqual([call.args[1]["input"] for call in post.call_args_list], [
             ["search_query: Cedar"], ["search_document: Cedar"],
         ])
-        self.assertTrue(all(call.args[1]["model"] == local_model.EMBED_MODEL for call in post.call_args_list))
+        self.assertTrue(all(call.args[1]["model"] == "nomic-embed-text:latest" for call in post.call_args_list))
         self.assertTrue(all(call.args[1]["truncate"] is False for call in post.call_args_list))
 
     def test_invalid_embeddings_raise(self):
@@ -172,6 +173,9 @@ class LocalModelTests(unittest.TestCase):
         nomic = local_model.embed_profile("nomic-embed-text:latest").thresholds
         self.assertLess(qwen.semantic_min, nomic.semantic_min)
         self.assertLess(qwen.context_min, nomic.context_min)
+        self.assertEqual(local_model.embed_label(), "Qwen3 Embedding")
+        self.assertEqual(local_model.embed_label("nomic-embed-text:latest"), "Nomic")
+        self.assertEqual(local_model.embed_label("custom-embed:v1"), "custom-embed")
 
     def test_calibrate_thresholds_derives_ordered_cutoffs_or_returns_none_when_flat(self):
         n = len(local_model._CALIBRATION_PAIRS)

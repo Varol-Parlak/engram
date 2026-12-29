@@ -116,7 +116,7 @@ class EngramService:
         self.pending_files = 0
         self.busy_scan = False
         self.importing = False
-        self.ai_status = "Local AI disabled" if not local_ai else "Nomic · Waiting for local index"
+        self.ai_status = "Local AI disabled" if not local_ai else f"{local_model.embed_label()} · Waiting for local index"
         self.index_progress = 0
         self.index_revision = 0
         self.manual_review = None

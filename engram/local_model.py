@@ -16,7 +16,7 @@ from .interpret import (
 )
 
 
-EMBED_MODEL = "nomic-embed-text:latest"
+EMBED_MODEL = "qwen3-embedding:0.6b"
 
 
 @dataclass(frozen=True)
@@ -32,24 +32,25 @@ class EmbedThresholds:
 
 @dataclass(frozen=True)
 class EmbedProfile:
+    label: str
     query_prefix: str
     document_prefix: str
     thresholds: EmbedThresholds
 
 
-_DEFAULT_EMBED_PROFILE = EmbedProfile("", "", EmbedThresholds(0.38, 0.40, 0.50, 0.62))
+_DEFAULT_EMBED_PROFILE = EmbedProfile("Embeddings", "", "", EmbedThresholds(0.38, 0.40, 0.50, 0.62))
 _EMBED_PROFILES = {
-    "nomic-embed-text": EmbedProfile("search_query: ", "search_document: ", EmbedThresholds(0.44, 0.46, 0.55, 0.70)),
-    "qwen3-embedding": EmbedProfile("", "", EmbedThresholds(0.38, 0.40, 0.50, 0.62)),
-    "bge-m3": EmbedProfile("", "", EmbedThresholds(0.40, 0.42, 0.52, 0.65)),
+    "nomic-embed-text": EmbedProfile("Nomic", "search_query: ", "search_document: ", EmbedThresholds(0.44, 0.46, 0.55, 0.70)),
+    "qwen3-embedding": EmbedProfile("Qwen3 Embedding", "", "", EmbedThresholds(0.365, 0.389, 0.464, 0.54)),
+    "bge-m3": EmbedProfile("BGE-M3", "", "", EmbedThresholds(0.40, 0.42, 0.52, 0.65)),
     "snowflake-arctic-embed": EmbedProfile(
-        "Represent this sentence for searching relevant passages: ", "", EmbedThresholds(0.38, 0.40, 0.50, 0.62)
+        "Arctic Embed", "Represent this sentence for searching relevant passages: ", "", EmbedThresholds(0.38, 0.40, 0.50, 0.62)
     ),
     "snowflake-arctic-embed2": EmbedProfile(
-        "Represent this sentence for searching relevant passages: ", "", EmbedThresholds(0.38, 0.40, 0.50, 0.62)
+        "Arctic Embed 2", "Represent this sentence for searching relevant passages: ", "", EmbedThresholds(0.38, 0.40, 0.50, 0.62)
     ),
     "mxbai-embed-large": EmbedProfile(
-        "Represent this sentence for searching relevant passages: ", "", EmbedThresholds(0.44, 0.46, 0.55, 0.70)
+        "mxbai-embed-large", "Represent this sentence for searching relevant passages: ", "", EmbedThresholds(0.44, 0.46, 0.55, 0.70)
     ),
 }
 _CALIBRATION_PAIRS = (
@@ -72,6 +73,13 @@ def embed_profile(model: str | None = None) -> EmbedProfile:
     """Return task prefixes and fallback similarity thresholds for an embedding model."""
     name = (model or EMBED_MODEL).split(":", 1)[0].casefold()
     return _EMBED_PROFILES.get(name, _DEFAULT_EMBED_PROFILE)
+
+
+def embed_label(model: str | None = None) -> str:
+    """Return a short human-readable label for the active embedding model."""
+    name = (model or EMBED_MODEL).split(":", 1)[0]
+    profile = _EMBED_PROFILES.get(name.casefold())
+    return profile.label if profile else (name or _DEFAULT_EMBED_PROFILE.label)
 
 
 def _cosine(a, b):

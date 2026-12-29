@@ -2,6 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from engram import local_model
 from engram.ask_retrieval import retrieve
 from engram.intelligence import cards
 from engram.library import Library
@@ -247,7 +248,8 @@ class AskRetrievalTests(unittest.TestCase):
 
     def test_weak_semantic_hits_and_unknown_questions_are_empty(self):
         rid = self.save("other", "The picnic starts at noon.")
-        self.assertEqual(retrieve(self.library, "When is launch?", semantic=[(f"r:{rid}", 0, 0.45)]), [])
+        below = local_model.embed_profile().thresholds.semantic_min - 0.01
+        self.assertEqual(retrieve(self.library, "When is launch?", semantic=[(f"r:{rid}", 0, below)]), [])
 
     def test_conditional_followup_prefers_a_plan_to_a_similar_general_record(self):
         plan = self.save("plan", "If it storms, use the gravel track.")
