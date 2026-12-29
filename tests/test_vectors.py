@@ -189,3 +189,21 @@ class VectorIndexTests(unittest.TestCase):
         self.assertEqual(checked, ["r:a", "r:b", "r:c"])
         self.assertAlmostEqual(hits[0][2], 0.8)
         self.assertAlmostEqual(hits[1][2], 0.8)
+
+    def test_calibrated_thresholds_persist_per_signature_and_reset_on_model_change(self):
+        from engram.local_model import EmbedThresholds, embed_profile
+
+        measured = EmbedThresholds(0.31, 0.35, 0.48, 0.61)
+        self.model.calibrate_thresholds = Mock(return_value=measured)
+        self.index.sync({"r:a": "near"})
+        self.assertEqual(self.index.thresholds(), embed_profile("synthetic-v1").thresholds)
+        self.assertEqual(self.index.calibrate(), measured)
+        self.assertEqual(self.index.thresholds(), measured)
+        # Second calibrate reuses stored values without re-running the embedder.
+        self.assertEqual(self.index.calibrate(), measured)
+        self.model.calibrate_thresholds.assert_called_once()
+        # Changing the embedder invalidates the cached thresholds.
+        self.model.EMBED_MODEL = "nomic-embed-text:latest"
+        self.assertEqual(self.index.thresholds(), embed_profile("nomic-embed-text:latest").thresholds)
+        self.index.sync({"r:a": "near"}, limit=0)
+        self.assertIsNone(self.index.db.execute("SELECT value FROM properties WHERE name='thresholds'").fetchone())

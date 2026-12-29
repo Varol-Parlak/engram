@@ -1,6 +1,7 @@
 """Discardable SQLite sidecar for local embedding search."""
 
 import hashlib
+import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -153,6 +154,7 @@ class VectorIndex:
                 if partial:
                     raise ValueError("A changed embedding model needs a full index refresh.")
                 self.db.execute("DELETE FROM records")
+                self.db.execute("DELETE FROM properties WHERE name='thresholds'")
                 self.db.execute("INSERT OR REPLACE INTO properties VALUES ('signature', ?)", (signature,))
             if partial:
                 stored = {key: row[0] for key in digests if (row := self.db.execute(
@@ -291,6 +293,55 @@ class VectorIndex:
         with self.db:
             self.db.execute("UPDATE chunks SET failed=0 WHERE failed=1")
 
+    def thresholds(self):
+        """Return calibrated similarity thresholds for the current signature, or model defaults."""
+        from . import local_model
+        from .local_model import EmbedThresholds, embed_profile
+
+        default = embed_profile(getattr(local_model, "EMBED_MODEL", "")).thresholds
+        signature = _signature(local_model)
+        current = self.db.execute("SELECT value FROM properties WHERE name='signature'").fetchone()
+        if current != (signature,):
+            return default
+        row = self.db.execute("SELECT value FROM properties WHERE name='thresholds'").fetchone()
+        if not row:
+            return default
+        try:
+            data = json.loads(row[0])
+            values = tuple(float(data[k]) for k in ("search_min", "semantic_min", "strong_min", "context_min"))
+        except (ValueError, TypeError, KeyError):
+            return default
+        if (all(math.isfinite(v) and 0.0 <= v <= 1.0 for v in values)
+                and values[0] <= values[1] <= values[2] <= values[3]):
+            return EmbedThresholds(*values)
+        return default
+
+    def calibrate(self, *, guard=None):
+        """Calibrate similarity cutoffs once per embedding signature and store them."""
+        from . import local_model
+
+        signature = _signature(local_model)
+        current = self.db.execute("SELECT value FROM properties WHERE name='signature'").fetchone()
+        if current == (signature,) and self.db.execute(
+                "SELECT 1 FROM properties WHERE name='thresholds'").fetchone():
+            return self.thresholds()
+        calibrate_fn = getattr(local_model, "calibrate_thresholds", None)
+        if calibrate_fn is None or (guard is not None and not guard()):
+            return self.thresholds()
+        try:
+            measured = calibrate_fn()
+        except (local_model.ModelError, OSError, TypeError, ValueError):
+            return self.thresholds()
+        if measured is None or (guard is not None and not guard()):
+            return self.thresholds()
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("SELECT value FROM properties WHERE name='signature'").fetchone() == (signature,):
+                self.db.execute("INSERT OR REPLACE INTO properties VALUES ('thresholds', ?)",
+                                (json.dumps(measured.to_dict(), separators=(",", ":")),))
+        return measured
+
     def clear(self):
         with self.db:
             self.db.execute("DELETE FROM records")
+            self.db.execute("DELETE FROM properties WHERE name='thresholds'")

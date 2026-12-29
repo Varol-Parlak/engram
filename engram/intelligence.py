@@ -101,7 +101,7 @@ def synchronize(path, records, limit=32, retry=False):
 
 
 def index_batch(database, path, catalog, reconcile, retry=False, limit=48, epoch=None, *, cancelled=None,
-                added_cards=()):
+                added_cards=(), calibrate=False):
     """Resume from the sidecar queue without rereading the entire chat archive."""
     from .store import Store, digest
 
@@ -158,7 +158,10 @@ def index_batch(database, path, catalog, reconcile, retry=False, limit=48, epoch
         elif added_cards and current():
             index.reconcile({k: digest(catalog[k]) for k in added_cards if k in catalog}, load, partial=True)
         with local_model.request_guard(current):
-            return index.embed_pending(load, limit, guard=current)
+            stats = index.embed_pending(load, limit, guard=current)
+            if calibrate and stats["pending"] == 0 and stats["indexed"] > 0 and current():
+                index.calibrate(guard=current)
+            return stats
 
 
 def lookup(path, query, database=None, epoch=None):
@@ -180,9 +183,20 @@ def lookup(path, query, database=None, epoch=None):
                                 diverse=True)
 
 
-def search_results(library, query, source="", since="", until="", project=None, semantic=(), limit=200):
+def search_results(library, query, source="", since="", until="", project=None, semantic=(), limit=200,
+                   *, thresholds=None):
     """Fuse lexical and cosine ranks. Never resolve hits outside the selected filters."""
     store = library.store
+    if thresholds is None:
+        path = vector_path(store)
+        if semantic and path.is_file():
+            try:
+                with closing(VectorIndex(path, readonly=True)) as index:
+                    thresholds = index.thresholds()
+            except Exception:
+                thresholds = local_model.embed_profile().thresholds
+        else:
+            thresholds = local_model.embed_profile().thresholds
     ids = None
     if project:
         ids = {ev["revision_id"] for item in library.items.values() if item["project_id"] == project
@@ -233,7 +247,7 @@ def search_results(library, query, source="", since="", until="", project=None, 
     # first rank, but take its best chunk across both languages.
     chunks = {}
     for key, offset, similarity in (semantic if not exact else ()):
-        if similarity >= 0.44 and offset >= 0:
+        if similarity >= thresholds.search_min and offset >= 0:
             chunks.setdefault(key, []).append((offset, similarity))
     rank = 0
     for key, matches in chunks.items():
@@ -271,7 +285,7 @@ def search_results(library, query, source="", since="", until="", project=None, 
                 ident = next((i for i in ranked if i[0] == key and offset <= i[1] < offset + len(passage)),
                              (key, offset))
                 ranked.setdefault(ident, dict(row, passage=passage, offset=offset))
-            boost = 1.4 if similarity >= 0.55 else 0.5
+            boost = 1.4 if similarity >= thresholds.strong_min else 0.5
             weights[ident] = weights.get(ident, 0) + boost * similarity / (3 + rank)
             if first is not None:
                 break
@@ -290,7 +304,7 @@ def index_home(home):
         library = Library(store)
         catalog = {key: body for key, _, _, body in cards(library)}
         stats = index_batch(store.path, vector_path(store), catalog, reconcile=True, retry=True,
-                            limit=None, epoch=store.ai_epoch())
+                            limit=None, epoch=store.ai_epoch(), calibrate=True)
         print(f"{len(library.projects)} projects, {len(store.revisions())} revisions", stats)
 
 

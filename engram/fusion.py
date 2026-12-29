@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from functools import lru_cache
 
-from . import ask_retrieval as excerpts, contextual, intelligence, model_settings
+from . import ask_retrieval as excerpts, contextual, intelligence, local_model, model_settings
 from .search import score
 from .store import digest
 from .threads import adjacent_turns, eligible_turns, thread_key, thread_title
@@ -24,6 +24,7 @@ class Evidence:
         self.library = library
         self.store = library.store
         self.plan = plan
+        self.thresholds = local_model.embed_profile().thresholds
         self.cards = {key: (title, pid, body) for key, title, pid, body in intelligence.cards(library)
                       if not plan.project or plan.project == pid}
         self.contexts = {}
@@ -72,6 +73,7 @@ class Evidence:
             if text.strip() and self.store.ai_text(text) and excerpts._safe(text):
                 queries.append(text)
         with closing(VectorIndex(path, readonly=True)) as index:
+            self.thresholds = index.thresholds()
             @lru_cache(maxsize=256)
             def contextual_hit(key, proof):
                 rid = key[2:]
@@ -180,12 +182,12 @@ class Evidence:
 
     def semantic(self, hits, limit):
         for key, offset, similarity in hits:
-            if similarity < .46:
+            if similarity < self.thresholds.semantic_min:
                 continue
             if key.startswith("c:"):
                 # A small partial index has a top hit even on unrelated questions.
                 # Only add a second vote for high-confidence contextual matches.
-                if similarity < .70:
+                if similarity < self.thresholds.context_min:
                     continue
                 self.matched_contexts.add(key[2:])
                 for rid in reversed(self.contexts.get(key[2:], ())):

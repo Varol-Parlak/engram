@@ -161,3 +161,35 @@ class LocalModelTests(unittest.TestCase):
         with patch.object(local_model, "_post", return_value={"done": True, "message": {"content": "oops"}}):
             with self.assertRaises(local_model.ModelError):
                 local_model.suggest("Maybe add a sidebar to Cedar.", [CEDAR])
+
+    def test_embed_profile_adapts_prefixes_and_thresholds_by_model(self):
+        with patch.object(local_model, "EMBED_MODEL", "qwen3-embedding:0.6b"), \
+                patch.object(local_model, "_post", return_value={"embeddings": [[1, 0.5]]}) as post:
+            local_model.embed(["Cedar"], query=True)
+            local_model.embed(["Cedar"], query=False)
+        self.assertEqual([call.args[1]["input"] for call in post.call_args_list], [["Cedar"], ["Cedar"]])
+        qwen = local_model.embed_profile("qwen3-embedding:0.6b").thresholds
+        nomic = local_model.embed_profile("nomic-embed-text:latest").thresholds
+        self.assertLess(qwen.semantic_min, nomic.semantic_min)
+        self.assertLess(qwen.context_min, nomic.context_min)
+
+    def test_calibrate_thresholds_derives_ordered_cutoffs_or_returns_none_when_flat(self):
+        n = len(local_model._CALIBRATION_PAIRS)
+
+        def separated(texts, *, query=False):
+            # Each pair shares a strong positive component (~0.80) and mild shared baseline (~0.20).
+            vectors = []
+            for i in range(len(texts)):
+                vec = [0.2] * n
+                vec[i] = 1.0 if query else 0.9
+                vectors.append(vec)
+            return vectors
+
+        calibrated = local_model.calibrate_thresholds(separated)
+        self.assertIsNotNone(calibrated)
+        self.assertLessEqual(calibrated.search_min, calibrated.semantic_min)
+        self.assertLess(calibrated.semantic_min, calibrated.strong_min)
+        self.assertLess(calibrated.strong_min, calibrated.context_min)
+
+        flat = local_model.calibrate_thresholds(lambda texts, *, query=False: [[1.0, 0.0] for _ in texts])
+        self.assertIsNone(flat)

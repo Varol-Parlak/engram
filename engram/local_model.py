@@ -3,6 +3,7 @@
 import http.client
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import asdict, dataclass
 import json
 import math
 import re
@@ -16,6 +17,96 @@ from .interpret import (
 
 
 EMBED_MODEL = "nomic-embed-text:latest"
+
+
+@dataclass(frozen=True)
+class EmbedThresholds:
+    search_min: float
+    semantic_min: float
+    strong_min: float
+    context_min: float
+
+    def to_dict(self):
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class EmbedProfile:
+    query_prefix: str
+    document_prefix: str
+    thresholds: EmbedThresholds
+
+
+_DEFAULT_EMBED_PROFILE = EmbedProfile("", "", EmbedThresholds(0.38, 0.40, 0.50, 0.62))
+_EMBED_PROFILES = {
+    "nomic-embed-text": EmbedProfile("search_query: ", "search_document: ", EmbedThresholds(0.44, 0.46, 0.55, 0.70)),
+    "qwen3-embedding": EmbedProfile("", "", EmbedThresholds(0.38, 0.40, 0.50, 0.62)),
+    "bge-m3": EmbedProfile("", "", EmbedThresholds(0.40, 0.42, 0.52, 0.65)),
+    "snowflake-arctic-embed": EmbedProfile(
+        "Represent this sentence for searching relevant passages: ", "", EmbedThresholds(0.38, 0.40, 0.50, 0.62)
+    ),
+    "snowflake-arctic-embed2": EmbedProfile(
+        "Represent this sentence for searching relevant passages: ", "", EmbedThresholds(0.38, 0.40, 0.50, 0.62)
+    ),
+    "mxbai-embed-large": EmbedProfile(
+        "Represent this sentence for searching relevant passages: ", "", EmbedThresholds(0.44, 0.46, 0.55, 0.70)
+    ),
+}
+_CALIBRATION_PAIRS = (
+    ("Which material keeps the workshop stands steady?",
+     "We weight each display stand with pumice so it will not tip over."),
+    ("What database journal mode did we choose?",
+     "Configure SQLite in WAL mode for concurrent local reads."),
+    ("When is the bicycle tune-up appointment?",
+     "Booked the bike brake and chain adjustment for Thursday morning."),
+    ("Porselen numune fırında kaç dakika kalacak?",
+     "Porselen numunenin fırında kalacağı süre yirmi üç dakika."),
+    ("Yağmur yağarsa prova nerede yapılacak?",
+     "Açık hava provasına yağmur engel olursa dut serasında buluşacağız."),
+    ("Kışlık sebze çorbasına hangi baharatı ekledik?",
+     "Mercimek ve havuç çorbasına yarım çay kaşığı kimyon koyduk."),
+)
+
+
+def embed_profile(model: str | None = None) -> EmbedProfile:
+    """Return task prefixes and fallback similarity thresholds for an embedding model."""
+    name = (model or EMBED_MODEL).split(":", 1)[0].casefold()
+    return _EMBED_PROFILES.get(name, _DEFAULT_EMBED_PROFILE)
+
+
+def _cosine(a, b):
+    na, nb = math.hypot(*a), math.hypot(*b)
+    if not (math.isfinite(na) and math.isfinite(nb) and na and nb):
+        raise ValueError("Invalid embedding norm")
+    return max(-1.0, min(1.0, math.sumprod(a, b) / (na * nb)))
+
+
+def calibrate_thresholds(embed_fn=None) -> EmbedThresholds | None:
+    """Measure the active embedder's positive vs. unrelated cosine score range."""
+    fn = embed_fn or embed
+    queries = [q for q, _ in _CALIBRATION_PAIRS]
+    docs = [d for _, d in _CALIBRATION_PAIRS]
+    q_vecs = fn(queries, query=True)
+    d_vecs = fn(docs, query=False)
+    if len(q_vecs) != len(queries) or len(d_vecs) != len(docs):
+        return None
+    positives, negatives = [], []
+    for i, qv in enumerate(q_vecs):
+        for j, dv in enumerate(d_vecs):
+            sim = _cosine(qv, dv)
+            (positives if i == j else negatives).append(sim)
+    pos_sorted = sorted(positives)
+    neg_sorted = sorted(negatives)
+    neg_high = neg_sorted[int(0.9 * (len(neg_sorted) - 1))]
+    pos_mid = pos_sorted[len(pos_sorted) // 2]
+    span = pos_mid - neg_high
+    if span < 0.08:
+        return None
+    search_min = round(max(0.20, min(0.75, neg_high + 0.25 * span)), 3)
+    semantic_min = round(max(search_min, min(0.78, neg_high + 0.32 * span)), 3)
+    strong_min = round(max(semantic_min + 0.04, min(0.85, neg_high + 0.55 * span)), 3)
+    context_min = round(max(strong_min + 0.05, min(0.90, neg_high + 0.78 * span)), 3)
+    return EmbedThresholds(search_min, semantic_min, strong_min, context_min)
 _allowed = ContextVar("allowed_request", default=None)
 
 
@@ -225,15 +316,16 @@ def _json_object(raw: str | bytes) -> dict:
 
 
 def embed(texts: list[str], *, query: bool = False) -> list[list[float]]:
-    """Embed texts in order using the Nomic document or query task prefix."""
+    """Embed texts in order using the active embedding model's task prefix."""
     if not isinstance(texts, list) or any(not isinstance(text, str) or not text.strip() for text in texts):
         raise ModelError("Embeddings require a list of nonempty texts.")
     if not texts:
         return []
-    prefix = "search_query: " if query else "search_document: "
+    profile = embed_profile(EMBED_MODEL)
+    prefix = profile.query_prefix if query else profile.document_prefix
     response = _post("/api/embed", {
         "model": EMBED_MODEL,
-        "input": [prefix + text for text in texts],
+        "input": [prefix + text if prefix else text for text in texts],
         "truncate": False,
     }, timeout=30)
     vectors = response.get("embeddings")

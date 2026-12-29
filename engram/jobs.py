@@ -171,7 +171,7 @@ class LocalJobs:
             elif isinstance(work, IndexBatch):
                 result = ai.index_batch(app.db_path, app.vec_path, work.catalog, work.reconcile,
                                         work.retry, 64, work.epoch, cancelled=work.cancelled,
-                                        added_cards=work.added_cards)
+                                        added_cards=work.added_cards, calibrate=True)
             else:
                 context = dict(work.context, windows=[work.context["windows"][work.index]])
                 result = classify(app.db_path, context["epoch"], context, work.settings, work.claim, work.cancelled)
