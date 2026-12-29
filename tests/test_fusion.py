@@ -64,3 +64,26 @@ class FusionTests(TestCase):
         rows = self.rows(Plan(("paraphrase",)), [[("r:"+rid, 2400, .98), ("r:"+rid, 2500, .96)]])
         self.assertEqual(len(rows), 1)
         self.assertIn("Specific craft.", rows[0]["text"])
+
+    def test_weighted_rrf_prefers_original_semantic_over_alt_lexical(self):
+        sem_hit = self.add("sem", "Distinct personal note about woodworking.")
+        lex_hit = self.add("lex", "Translated keyword cobalt appears here.")
+        plan = Plan(("my hobby", "cobalt"))
+        rows = self.rows(plan, [[("r:" + sem_hit, 0, .82)]])
+        self.assertEqual([r["revision_id"] for r in rows[:2]], [sem_hit, lex_hit])
+
+    def test_speaker_balance_reserves_user_room_and_backfills_assistant_only(self):
+        assistants = [self.store.capture(f"a{i}", f"Assistant essay {i} about cedar.", speaker="assistant",
+                                         written="2025-05-01") for i in range(10)]
+        users = [self.store.capture(f"u{i}", f"My short note {i} about cedar.", speaker="user",
+                                    written="2025-05-01") for i in range(5)]
+        plan = Plan(("cedar",))
+        vectors = [[("r:" + rid, 0, 0.99 - i * 0.01) for i, rid in enumerate(assistants + users)]]
+        rows = self.rows(plan, vectors)
+        self.assertEqual(len(rows), 12)
+        self.assertEqual(sum(r["speaker"] == "user" for r in rows), 5)
+        self.assertEqual(sum(r["speaker"] == "assistant" for r in rows), 7)
+        # When only assistant turns exist, all 10 backfill cleanly.
+        only_assistant = self.rows(Plan(("unrelated",)), [[("r:" + rid, 0, 0.90 - i * 0.01)
+                                                           for i, rid in enumerate(assistants)]])
+        self.assertEqual(len(only_assistant), 10)

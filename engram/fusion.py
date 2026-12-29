@@ -202,7 +202,7 @@ class Evidence:
 
         intervals = defaultdict(list)
 
-        def merge(rows, *, literal=False):
+        def merge(rows, *, literal=False, weight=1.0):
             seen, copies = set(), set()
             for row in rows:
                 if not row:
@@ -224,7 +224,7 @@ class Evidence:
                 copies.add(content)
                 if literal:
                     exact.add(ident)
-                scores[ident] += 1 / (10 + len(seen))
+                scores[ident] += weight / (10 + len(seen))
                 best.setdefault(ident, row)
                 if len(seen) == 120:
                     break
@@ -239,26 +239,28 @@ class Evidence:
                     if row and row.get("thread_key") and normalized(name) in normalized(row["text"]):
                         self.focus_threads.add(row["thread_key"])
         for literal in p.literals:
-            merge(self.literal(literal, limit), literal=True)
+            merge(self.literal(literal, limit), literal=True, weight=2.0)
         if p.scope in {"recent", "commits"}:
             recent = (self.source(rid, 0, limit, limit) for rid, in self.store.db.execute(
                 "SELECT id FROM revisions ORDER BY written DESC,rowid DESC"))
-            merge(r for r in recent if r and (not p.focus or r["project_id"] == p.focus))
-        for query in p.queries:
+            merge((r for r in recent if r and (not p.focus or r["project_id"] == p.focus)), weight=1.0)
+        card_weight = 1.0 if p.scope == "projects" else 0.6
+        for idx, query in enumerate(p.queries):
             if p.scope != "projects" or p.since or p.until:
                 results = self.lexical(query, limit)
                 if p.focus:
                     results = sorted((r for r in results if r), key=lambda r: r["project_id"] != p.focus)
-                merge(results)
+                merge(results, weight=1.0 if idx == 0 else 0.65)
             matches = sorted(((score(query, body), key) for key, (_, _, body) in self.cards.items()), reverse=True)
             keys = [key for value, key in matches if value]
             related = [other["id"] for key in keys if key.startswith("i:")
                        for _, other in self.library.neighbors(key[2:])]
-            merge(self.catalog(keys + ["i:" + item for item in related], limit))
+            merge(self.catalog(keys + ["i:" + item for item in related], limit), weight=card_weight)
         if p.scope == "projects" or ((p.project or p.focus) and p.scope == "recent"):
-            merge(self.catalog([k for k in self.cards if k.startswith("p:") and (not p.focus or k == "p:"+p.focus)], limit))
-        for hits in vectors:
-            merge(self.semantic(hits, limit))
+            merge(self.catalog([k for k in self.cards if k.startswith("p:") and (not p.focus or k == "p:"+p.focus)], limit),
+                  weight=1.0)
+        for idx, hits in enumerate(vectors):
+            merge(self.semantic(hits, limit), weight=1.5 if idx == 0 else 1.1)
         for ident in sorted(best, key=lambda k: (k in exact, scores[k]), reverse=True):
             row = best[ident]
             ids = self.contexts.get(row["revision_id"], ())
@@ -269,9 +271,12 @@ class Evidence:
     def select(self, ranked, limit, count=12):
         selected, seen, turns_seen = [], set(), {}
         counts = Counter()
+        assistant_cap = (count * 6) // 10
 
-        def add(row):
+        def add(row, *, enforce_cap=True):
             if not row or len(selected) >= count:
+                return False
+            if enforce_cap and row["speaker"] == "assistant" and counts["assistant"] >= assistant_cap:
                 return False
             key = row["speaker"], normalized(row["text"])
             thread = row.get("thread_key")
@@ -289,6 +294,8 @@ class Evidence:
                 turns_seen[fingerprint] = rid
             seen.add(key)
             counts[group] += 1
+            if row["speaker"] == "assistant":
+                counts["assistant"] += 1
             if thread:
                 counts[thread] += 1
             if not rid:
@@ -298,7 +305,11 @@ class Evidence:
         by_id = {s["revision_id"]: s for s in reversed(ranked)}
         primary = {s["revision_id"] for s in ranked[:12]}
         delayed = []
+        deferred_assistant = []
         for source in ranked:
+            if source["speaker"] == "assistant" and counts["assistant"] >= assistant_cap:
+                deferred_assistant.append(source)
+                continue
             if not add(source) or not source.get("thread_key") or len(selected) == count:
                 continue
             turns = [t for t in adjacent_turns(self.store, source["revision_id"]) if t["paired"] and self.row(t["id"])]
@@ -307,11 +318,15 @@ class Evidence:
                 pair = by_id.get(turn["id"]) or self.source(turn["id"], 0, limit, limit)
                 if turn["id"] not in primary and len(selected) > 1:
                     delayed.append((source, pair))
-                elif add(pair):
+                elif add(pair, enforce_cap=source["speaker"] != "user"):
                     source["paired_revision_id"] = turn["id"]
                     pair["paired_revision_id"] = source["revision_id"]
         for source, pair in delayed:
-            if add(pair):
+            if add(pair, enforce_cap=source["speaker"] != "user"):
                 source["paired_revision_id"] = pair["revision_id"]
                 pair["paired_revision_id"] = source["revision_id"]
+        for source in deferred_assistant:
+            if len(selected) >= count:
+                break
+            add(source, enforce_cap=False)
         return selected
