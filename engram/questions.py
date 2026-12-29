@@ -83,6 +83,7 @@ def _respond(database, question, project, since, until, history, current, end):
         limit = min(1400, max(900, generation.room // 3))
         previous, promote, seen = [], [], set()
         best = None
+        best_assistant_only = True
         for attempt in range(MAX_ROUNDS):
             if not current() or (attempt and monotonic() >= end - RESERVE):
                 break
@@ -126,13 +127,19 @@ def _respond(database, question, project, since, until, history, current, end):
                 # A tail-only citation in a full shortlist warrants a second look.
                 cited = [ref["source"] for claim in claims for ref in claim.get("citations", ())
                          if "source" in ref]
-                weak = len(sources) == 12 and cited and min(cited) > len(sources) // 2
+                assistant_only = bool(cited) and all(
+                    sources[i - 1]["speaker"] == "assistant" for i in cited if 1 <= i <= len(sources))
+                weak = (len(sources) == 12 and cited and min(cited) > len(sources) // 2) or assistant_only
                 if claims and not missing and (attempt or not weak):
                     return dict(result(sources=sources, claims=claims, generation_model=settings.model),
                                 generation_available=True)
-                if not best or len(claims) > len(best["claims"]):
+                better = (not best or len(claims) > len(best["claims"])
+                          or (claims and len(claims) == len(best["claims"])
+                              and not assistant_only and best_assistant_only))
+                if better:
                     best = dict(result("" if claims else "I couldn't verify an answer from these passages.",
                                        sources, claims, settings.model), generation_available=True)
+                    best_assistant_only = assistant_only
             else:
                 missing = ""
             if attempt + 1 >= MAX_ROUNDS or monotonic() >= end - RESERVE or not current():

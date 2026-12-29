@@ -198,3 +198,44 @@ class QuestionTests(unittest.TestCase):
         self.assertEqual(model.call_args.args[0], question)
         self.assertEqual(model.call_args.kwargs["settings"], settings)
         self.assertEqual(outcome["generation_model"], settings.model)
+
+    def test_assistant_only_round_one_retries_and_prefers_user_backed_claim(self):
+        with closing(Store(self.path)) as store:
+            aid = store.capture("assistant_note.md", "You seem to enjoy woodworking.", speaker="assistant",
+                                written="2025-05-18")
+            uid = store.capture("user_note.md", "I love building robots and want to pursue it.", speaker="user",
+                                written="2025-05-19")
+        a_claim = dict(text="The assistant said you enjoy woodworking.", kind="fact",
+                       citations=[dict(source=1, quote="enjoy woodworking")])
+        u_claim = dict(text="You love building robots.", kind="fact",
+                       citations=[dict(source=1, quote="love building robots")])
+        self.chat.side_effect = [
+            dict(translation="woodworking", queries=["woodworking"], literals=[], scope="all",
+                 project=0, anchor=0, period="", since="", until="", language="en", difference=False),
+            dict(queries=["robots"], keep=[], earlier=[]),
+        ]
+
+        def fake_answer(q, srcs, *args, **kwargs):
+            for i, s in enumerate(srcs, 1):
+                if s["revision_id"] == uid:
+                    return [dict(u_claim, citations=[dict(source=i, quote="love building robots")])]
+            for i, s in enumerate(srcs, 1):
+                if s["revision_id"] == aid:
+                    return [dict(a_claim, citations=[dict(source=i, quote="enjoy woodworking")])]
+            return []
+
+        with patch("engram.questions.answer_model.answer", side_effect=fake_answer) as answer:
+            result = respond(self.path, "woodworking")
+        self.assertEqual(answer.call_count, 2)
+        self.assertEqual(result["claims"][0]["text"], u_claim["text"])
+
+        # When Round 2 yields no new sources, the assistant-only claim is preserved.
+        self.chat.side_effect = [
+            dict(translation="woodworking", queries=["woodworking"], literals=[], scope="all",
+                 project=0, anchor=0, period="", until="", since="", language="en", difference=False),
+            dict(queries=["woodworking"], keep=[], earlier=[]),
+        ]
+        with patch("engram.questions.answer_model.answer", return_value=[a_claim]) as answer:
+            kept = respond(self.path, "woodworking")
+        self.assertEqual(answer.call_count, 1)
+        self.assertEqual(kept["claims"], [a_claim])
