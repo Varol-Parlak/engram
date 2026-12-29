@@ -112,3 +112,35 @@ class FusionTests(TestCase):
         rows = self.rows(plan)
         self.assertIn(target, [r["revision_id"] for r in rows])
         self.assertEqual(rows[0]["revision_id"], target)
+
+    def test_vectors_prefilters_scoped_project_and_date_ids(self):
+        from engram.vectors import VectorIndex
+
+        inside = self.add("inside", "Scoped vector match.", day="2025-05-01", project=True)
+        outside_proj = self.add("outside-proj", "Other project match.", day="2025-05-01", project=False)
+        outside_date = self.add("outside-date", "Old project match.", day="2024-01-01", project=True)
+        vec_path = self.path.parent / "vectors.sqlite3"
+        with closing(VectorIndex(vec_path)):
+            pass
+        plan = Plan(("vector match",), project=self.pid, since="2025-01-01", until="2025-12-31")
+        with closing(Store.reader(self.path)) as reader:
+            evidence = fusion.Evidence(Library(reader), plan)
+            self.assertEqual(evidence._scoped_rids(), frozenset({inside}))
+            checked = []
+            orig_row = evidence.row
+
+            def spy_row(rid):
+                checked.append(rid)
+                return orig_row(rid)
+
+            def fake_search_many(self_idx, queries, *, allowed, guard, context=None):
+                return [[(key, 0, 0.9) for key in ("r:" + outside_proj, "r:" + outside_date, "r:" + inside)
+                         if allowed(key, "d")]]
+
+            with patch.object(evidence, "row", side_effect=spy_row), \
+                    patch("engram.fusion.intelligence.vector_path", return_value=vec_path), \
+                    patch("engram.fusion.intelligence._record_validator", return_value=lambda k, d: True), \
+                    patch.object(VectorIndex, "search_many", fake_search_many):
+                hits = evidence.vectors(lambda: True)
+        self.assertEqual(hits, [[("r:" + inside, 0, 0.9)]])
+        self.assertEqual(checked, [inside])

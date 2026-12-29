@@ -62,6 +62,20 @@ class Evidence:
                     rids.add(rid)
         return frozenset(rids)
 
+    def _scoped_rids(self):
+        p = self.plan
+        if not p.project and not p.since and not p.until:
+            return None
+        ids = set(self._project_rids(p.project)) if p.project else None
+        if p.since or p.until:
+            dated = {row[0] for row in self.store.db.execute(
+                "SELECT id FROM revisions WHERE (? = '' OR substr(written, 1, 10) >= ?) "
+                "AND (? = '' OR substr(written, 1, 10) <= ?)",
+                (p.since, p.since, p.until, p.until),
+            )}
+            ids = dated if ids is None else ids & dated
+        return frozenset(ids)
+
     def _row(self, rid):
         row = self.store.db.execute("""SELECT r.*,s.root FROM revisions r JOIN sources s
                                        ON s.id=r.source_id WHERE r.id=?""", (rid,)).fetchone()
@@ -79,10 +93,14 @@ class Evidence:
         if not path.is_file() or not current():
             return []
         validate = intelligence._record_validator(self.library)
+        scoped = self._scoped_rids()
 
         def allowed(key, digest):
             if key.startswith("r:"):
-                if not self.row(key[2:]):
+                rid = key[2:]
+                if scoped is not None and rid not in scoped:
+                    return False
+                if not self.row(rid):
                     return False
             elif not self.card_allowed(key):
                 return False
