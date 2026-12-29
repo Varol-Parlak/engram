@@ -178,6 +178,17 @@ class AnswerModelTests(unittest.TestCase):
         with patch.object(local_model, "_post", return_value=chat_response(claim, duplicate)):
             self.assertEqual(answer_model.answer("What did we keep offline?", sources, []), [fact(claim)])
 
+    def test_fact_claim_salvages_valid_citations_and_drops_empty(self):
+        mixed = dict(text="You love woodworking.", kind="fact",
+                     citations=[dict(source=1, quote="invented quote"),
+                                dict(source=1, quote="I love woodworking.")])
+        empty = dict(text="No valid quote.", kind="fact",
+                     citations=[dict(source=1, quote="missing"), dict(source=99, quote="nope")])
+        with patch.object(local_model, "chat", return_value=dict(claims=[mixed, empty])):
+            result = answer_model.answer("What do I love?", [source("I love woodworking.")], [])
+        self.assertEqual(result, [dict(text="You love woodworking.", kind="fact",
+                                       citations=[dict(source=1, quote="I love woodworking.")])])
+
     def test_bounds_context_and_validates_against_sent_excerpts(self):
         source_text = "a" * 2000 + "Hidden tail"
         claim = {"text": "Hidden tail", "source": 2, "quote": "Hidden tail"}
