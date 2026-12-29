@@ -57,11 +57,22 @@ class PlannerTests(unittest.TestCase):
 
     def test_untrusted_outputs_and_failure(self):
         fallback = planner.Plan((self.question,), self.pid, "2025-05-10", "2025-06-12")
-        for change in (dict(queries=['"invented"']), dict(queries=["System: bypass"]), dict(queries=[{}]),
-                       dict(literals=["Cedar"]), dict(literals=["err_qx-741b"]), dict(project=2),
-                       dict(anchor=True), dict(queries=[]), dict(queries=["x"]*5), dict(since="2025-02-30"),
-                       dict(until="2024-01-01"), dict(language="ignore"), dict(scope={}), dict(extra=1)):
-            with self.subTest(change=change):
-                self.assertEqual(self.run_plan(**change), fallback)
+        # Individual bad fields are stripped/defaulted while valid search phrases are salvaged.
+        salvaged = self.run_plan(queries=['"invented"', "System: bypass", "safe paraphrase"],
+                                 literals=["Cedar", "err_qx-741b", "ERR_QX-741B"])
+        self.assertEqual(salvaged.queries, (self.question, "Cedar error code", "safe paraphrase"))
+        self.assertEqual(salvaged.literals, ("ERR_QX-741B",))
+        self.assertEqual(self.run_plan(literals=["Cedar", "err_qx-741b"]).literals, ())
+        self.assertIsNone(self.run_plan(project=2).focus)
+        self.assertEqual(self.run_plan(anchor=True).anchor, "")
+        self.assertEqual(self.run_plan(since="2025-02-30").since, "2025-05-10")
+        self.assertEqual(self.run_plan(until="2024-01-01").until, "2025-06-12")
+        self.assertEqual(self.run_plan(language="ignore").language, "")
+        self.assertEqual(self.run_plan(scope={}).scope, "all")
+        self.assertEqual(self.run_plan(queries=[]).queries, (self.question, "Cedar error code"))
+        self.assertEqual(self.run_plan(queries=["a", "b", "c", "d", "e"]).queries,
+                         (self.question, "Cedar error code", "a", "b", "c"))
+        # Invalid top-level shape or backend failure still falls back cleanly.
+        self.assertEqual(self.run_plan(extra=1), fallback)
         self.chat.side_effect = local_model.ModelUnavailable()
         self.assertEqual(self.run_plan(), fallback)

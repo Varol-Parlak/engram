@@ -12,9 +12,9 @@ from .local_model import ModelError
 from .store import Store
 
 
-# Baseline warm answers took ~4s, cold start ~13s. Leave two warm calls
-# for generation and verification even if search is slow.
-BUDGET = 30
+# Baseline warm answers took ~4s, cold start ~13s. Give Round 2 room on
+# large libraries while keeping two warm calls reserved for generation/checks.
+BUDGET = 45
 RESERVE = 8
 MAX_ROUNDS = 2
 

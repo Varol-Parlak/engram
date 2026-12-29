@@ -1,4 +1,5 @@
 from contextlib import closing
+import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -139,11 +140,16 @@ class QuestionTests(unittest.TestCase):
             answer.assert_not_called()
 
     def test_invalid_gap_ids_and_queries_do_not_change_scope(self):
-        for change in (dict(earlier=[True]), dict(keep=[2]), dict(queries=['"invented"'])):
-            self.chat.return_value = dict(dict(keep=[], earlier=[], queries=["valid"]), **change)
-            with closing(Store.reader(self.path)) as store:
-                self.assertEqual(query_planner.refine(store, self.q, Settings(),
-                                 [dict(speaker="user", text="Cedar")], ""), ((), (), ()))
+        long_text = "Cedar detail " * 40
+        with closing(Store.reader(self.path)) as store:
+            self.chat.return_value = dict(keep=[2, 1], earlier=[True], queries=['"invented"', "valid"])
+            self.assertEqual(query_planner.refine(store, self.q, Settings(),
+                             [dict(speaker="user", text=long_text)], ""), (("valid",), [1], []))
+            sent = self.chat.call_args.args[2]
+            self.assertGreater(len(json.loads(sent)["candidates"]["1"][1]), 200)
+            self.chat.return_value = dict(keep=[2], earlier=[True], queries=['"invented"'])
+            self.assertEqual(query_planner.refine(store, self.q, Settings(),
+                             [dict(speaker="user", text="Cedar")], ""), ((), [], []))
 
     def test_deadline_and_capability_check_are_request_local(self):
         with patch.object(local_model, "_request", return_value=dict(done=True, message=dict(content="ok"))) as post, \
