@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import lru_cache
 from math import fsum, log
 import re
 import unicodedata
@@ -113,6 +114,8 @@ for _concept_id, _group in enumerate(_CONCEPTS):
 
 def fold(text: str) -> str:
     """Normalize case and accents for accent-insensitive search."""
+    if text.isascii():
+        return text.lower()
     text = unicodedata.normalize("NFC", text).translate(_TURKISH_CASE).casefold()
     text = unicodedata.normalize("NFKD", text).replace("ı", "i")
     return "".join(char for char in text if not unicodedata.combining(char))
@@ -133,7 +136,8 @@ def _strip_suffixes(word: str, suffixes: tuple[str, ...], minimum: int = 4) -> s
     }
 
 
-def _forms(word: str, minimum: int = 3) -> set[str]:
+@lru_cache(maxsize=8192)
+def _forms(word: str, minimum: int = 3) -> frozenset[str]:
     # Strip outer Turkish endings first. Allow the short noun "ev" only,
     # rather than creating two-letter roots for unrelated words.
     if word.startswith("ev") and minimum == 3:
@@ -152,13 +156,14 @@ def _forms(word: str, minimum: int = 3) -> set[str]:
             forms.update((stem, stem + "e"))
             if stem[-1] == stem[-2] and stem[-1] not in "aeiou":
                 forms.add(stem[:-1])
-    return forms
+    return frozenset(forms)
 
 
-def _concept_forms(word: str, forms: set[str] | None = None) -> set[str]:
+@lru_cache(maxsize=8192)
+def _concept_forms(word: str, forms: frozenset[str] | None = None) -> frozenset[str]:
     if forms is None:
         forms = _forms(word)
-    return forms | _strip_suffixes(word, ("inca", "ince", "unca", "unce", "iyorlar", "uyorlar"))
+    return frozenset(forms | _strip_suffixes(word, ("inca", "ince", "unca", "unce", "iyorlar", "uyorlar")))
 
 
 def _concepts(forms: tuple[set[str], ...]) -> dict[int, int]:

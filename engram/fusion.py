@@ -10,6 +10,11 @@ from .threads import adjacent_turns, eligible_turns, thread_key, thread_title
 from .vectors import CHUNK_SIZE, VectorIndex
 
 
+_LEXICAL_LIMIT = 140
+_FOCUS_LEXICAL_LIMIT = 60
+_FOCUS_THREAD_LIMIT = 80
+
+
 def normalized(text):
     return " ".join(text.casefold().split())
 
@@ -37,8 +42,25 @@ class Evidence:
                     self.links[ev["revision_id"]].append((key, ev["quote"]))
         self.row = lru_cache(maxsize=512)(self._row)
         self.segments = lru_cache(maxsize=512)(self.store.ai_segments)
+        self._gemini_snippet = lru_cache(maxsize=256)(self._load_gemini_snippet)
+        self._project_rids = lru_cache(maxsize=8)(self._load_project_rids)
         self.superseded = {r["target_id"] for r in library.relationships.values()
                            if r["type"] == "supersedes" and library.safe_relation(r)}
+
+    def _load_gemini_snippet(self, key):
+        return next((" ".join(t["body"].split())[:80] for t in eligible_turns(self.store, key)
+                     if t["speaker"] == "user" and self.row(t["id"]) and self.store.ai_text(t["body"])), "")
+
+    def _load_project_rids(self, pid):
+        rids = {row[0] for row in self.store.db.execute(
+            "SELECT r.id FROM revisions r JOIN sources s ON s.id=r.source_id WHERE s.root=?",
+            ("project:" + pid,),
+        )}
+        if self.plan.scope != "commits":
+            for rid, card_links in self.links.items():
+                if any(self.cards[key][1] == pid for key, _ in card_links if key in self.cards):
+                    rids.add(rid)
+        return frozenset(rids)
 
     def _row(self, rid):
         row = self.store.db.execute("""SELECT r.*,s.root FROM revisions r JOIN sources s
@@ -96,10 +118,7 @@ class Evidence:
         if not row:
             return
         key = thread_key(row["origin"])
-        snippet = ""
-        if key and key.startswith("gemini::"):
-            snippet = next((" ".join(t["body"].split())[:80] for t in eligible_turns(self.store, key)
-                            if t["speaker"] == "user" and self.row(t["id"]) and self.store.ai_text(t["body"])), "")
+        snippet = self._gemini_snippet(key) if key and key.startswith("gemini::") else ""
         label = excerpts._revision_label(self.library, row, snippet)
         if not excerpts._safe(label) or not self.store.ai_text(label):
             return
@@ -152,12 +171,16 @@ class Evidence:
                     if literal in body:
                         yield self.source(rid, start + body.index(literal), len(literal), limit, literal=literal)
 
-    def lexical(self, query, limit):
+    def lexical(self, query, limit, *, cap=_LEXICAL_LIMIT, ids=None):
         p = self.plan
         query = query.replace('"', " ").strip()
         if not query or not self.store.ai_text(query) or not excerpts._safe(query):
             return
-        for hit in self.store.find(query, since=p.since, until=p.until, limit=None):
+        if ids is None and p.project:
+            ids = self._project_rids(p.project)
+        if ids is not None and not ids:
+            return
+        for hit in self.store.find(query, since=p.since, until=p.until, ids=ids, limit=cap):
             yield self.source(hit["id"], hit["offset"], len(hit["passage"]), limit, lexical=query)
 
     def catalog(self, keys, limit):
@@ -235,7 +258,7 @@ class Evidence:
             for name in (record["name"], *record["aliases"]):
                 if not name or not self.store.ai_text(name) or not excerpts._safe(name):
                     continue
-                for row in self.lexical(name, limit):
+                for row in self.lexical(name, limit, cap=_FOCUS_THREAD_LIMIT):
                     if row and row.get("thread_key") and normalized(name) in normalized(row["text"]):
                         self.focus_threads.add(row["thread_key"])
         for literal in p.literals:
@@ -247,9 +270,14 @@ class Evidence:
         card_weight = 1.0 if p.scope == "projects" else 0.6
         for idx, query in enumerate(p.queries):
             if p.scope != "projects" or p.since or p.until:
-                results = self.lexical(query, limit)
-                if p.focus:
-                    results = sorted((r for r in results if r), key=lambda r: r["project_id"] != p.focus)
+                results = self.lexical(query, limit, cap=_LEXICAL_LIMIT)
+                if p.focus and not p.project:
+                    focused_ids = self._project_rids(p.focus)
+                    focused_hits = list(self.lexical(query, limit, cap=_FOCUS_LEXICAL_LIMIT,
+                                                     ids=focused_ids)) if focused_ids else []
+                    general_hits = [r for r in results if r]
+                    general_hits.sort(key=lambda r: r["project_id"] != p.focus)
+                    results = [*focused_hits, *general_hits]
                 merge(results, weight=1.0 if idx == 0 else 0.65)
             matches = sorted(((score(query, body), key) for key, (_, _, body) in self.cards.items()), reverse=True)
             keys = [key for value, key in matches if value]

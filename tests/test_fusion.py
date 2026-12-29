@@ -2,6 +2,7 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 from engram import answer_model, fusion
 from engram.library import Library
@@ -87,3 +88,27 @@ class FusionTests(TestCase):
         only_assistant = self.rows(Plan(("unrelated",)), [[("r:" + rid, 0, 0.90 - i * 0.01)
                                                            for i, rid in enumerate(assistants)]])
         self.assertEqual(len(only_assistant), 10)
+
+    def test_lexical_scan_is_bounded_and_scoped_by_project_ids(self):
+        target = self.add("inside", "Shared calibration token cedar note.", project=True)
+        for i in range(5):
+            self.add(f"outside-{i}", f"Shared calibration token outside note {i}.", project=False)
+        plan = Plan(("calibration token",), project=self.pid)
+        with closing(Store.reader(self.path)) as reader:
+            evidence = fusion.Evidence(Library(reader), plan)
+            with patch.object(reader, "find", wraps=reader.find) as spy:
+                rows = list(evidence.lexical("calibration token", 900))
+        self.assertEqual([r["revision_id"] for r in rows], [target])
+        call = spy.call_args.kwargs
+        self.assertIsNotNone(call["limit"])
+        self.assertLessEqual(call["limit"], fusion._LEXICAL_LIMIT)
+        self.assertIn(target, call["ids"])
+
+    def test_focus_surfaces_project_match_with_capped_general_hits(self):
+        target = self.add("focus-hit", "Signal calibration details for Cedar.", project=True)
+        for i in range(5):
+            self.add(f"other-{i}", f"Signal calibration general chatter {i}.", project=False)
+        plan = Plan(("signal calibration",), focus=self.pid)
+        rows = self.rows(plan)
+        self.assertIn(target, [r["revision_id"] for r in rows])
+        self.assertEqual(rows[0]["revision_id"], target)
