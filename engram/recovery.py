@@ -10,7 +10,6 @@ import sqlite3
 from tempfile import TemporaryDirectory
 
 from .store import Store, restore, validate
-from .library import Library
 from .intelligence import discard
 
 
@@ -62,25 +61,9 @@ def restore_checked(store: Store, backup: Path) -> None:
             try:
                 for (value,) in recovered.db.execute("SELECT value FROM settings"):
                     json.loads(value)
-                library = Library(recovered)
-
-                def verify(proof):
-                    exact = library._evidence(proof["revision_id"], proof["quote"], start=proof.get("start"),
-                                              end=proof.get("end"), role=proof.get("role", "statement"))
-                    if proof.get("span_id", exact["span_id"]) != exact["span_id"]:
-                        raise ValueError("Invalid evidence identity")
-
-                for item in [*library.items.values(), *library.proposals.values()]:
-                    library._validate(item)
-                    for proof in item.get("evidence", [item]):
-                        verify(proof)
-                for link in getattr(library, "relationships", {}).values():
-                    for proof in link["evidence"]:
-                        verify(proof)
             except (KeyError, TypeError, ValueError, AttributeError) as exc:
-                raise ValueError("The backup contains invalid settings, changes or evidence.") from exc
-            for key, value in {"roots": [], "project_root": "", "paused": True, "startup": False,
-                               "views": None, "hints": False}.items():
+                raise ValueError("The backup contains invalid settings.") from exc
+            for key, value in {"roots": [], "paused": True, "startup": False}.items():
                 recovered.set(key, value)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         store.backup(path.with_name(f"{path.stem}.pre-restore-{stamp}.db"))

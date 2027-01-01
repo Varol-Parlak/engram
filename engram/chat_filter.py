@@ -11,8 +11,7 @@ import sqlite3
 import sys
 import time
 
-from . import chat_history, intelligence, local_model, views
-from .library import Library
+from . import chat_history, intelligence, local_model
 from .model_settings import Settings
 from .store import Store, digest
 from .threads import _ORIGIN, privileged
@@ -255,10 +254,6 @@ def apply_results(store, turns, labels, epoch):
     print("Saved backup", backup, flush=True)
     chat_history.set_history_sources(store, hidden, hide=True, exchange=True)
     intelligence.discard(store)
-    try:
-        views.generate_library(home / "Views", Library(store))
-    except (OSError, ValueError):
-        print("History saved. Check Markdown views in Engram.")
     return len(hidden)
 
 

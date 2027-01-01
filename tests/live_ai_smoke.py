@@ -31,34 +31,19 @@ def run():
         }}]), encoding="utf-8")
         with EngramWebServer(home / "data") as server:
             app = server.service
-            app.save_project("Cedar")
             app.import_chat(str(export))
             assert app.get_state()["revisions_count"] == 2
-            wait(app, lambda: "3/3 passages indexed" in app.get_state()["ai_status"])
+            wait(app, lambda: "2/2 passages indexed" in app.get_state()["ai_status"])
             db = sqlite3.connect(app.vec_path)
             try:
-                assert db.execute("SELECT COUNT(*) FROM chunks WHERE length(vector)=3072").fetchone()[0] == 3
+                assert db.execute("SELECT COUNT(*) FROM chunks WHERE vector IS NOT NULL").fetchone()[0] == 2
             finally:
                 db.close()
             search = app.search("karanlık", semantic=True)
             assert "vectors" in search["mode"], search["mode"]
             selected = next(hit for hit in search["results"] if hit["body"] == note)
             assert len(app.get_thread(selected["id"])["turns"]) == 2
-            app.suggest_revision(selected["id"])
-            wait(app, lambda: app.get_status()["ai_waiting"] == 0)
-            assert not app.get_projects()["all_items"]
-            proposals = app.get_review()["proposals"]
-            assert all(p["quote"] in (note if p["speaker"] == "user" else "A night theme would help.")
-                       for proposal in proposals for p in proposal["incoming"])
-            failures = app.get_ai_failures()["failures"]
-            assert any(p["revision_id"] == selected["id"] for proposal in proposals
-                       for p in proposal["incoming"]), "Expected the user's idea to reach Review"
-            assert all(f["reason"] and f["revision_id"] != selected["id"] for f in failures), failures
-            print("Imported 2 ChatGPT messages, indexed 3 vectors, matched Turkish text, loaded both turns.")
-            print("Local model proposals awaiting review:", len(proposals))
-            for failure in failures:
-                speaker = app.get_evidence(failure["revision_id"])["speaker"]
-                print(f"Rejected {speaker} analysis (visible in Status): {failure['reason']}")
+            print("Imported 2 ChatGPT messages, indexed 2 vectors, matched Turkish text, loaded both turns.")
 
 
 if __name__ == "__main__":

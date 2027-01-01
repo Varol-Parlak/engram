@@ -5,7 +5,6 @@ import unittest
 from unittest.mock import patch
 
 from engram import answer_model, contextual, fusion, intelligence, local_model
-from engram.library import Library
 from engram.query_planner import Plan
 from engram.store import Store
 from engram.vectors import VectorIndex
@@ -28,7 +27,7 @@ class ContextTests(unittest.TestCase):
 
     def hits(self, **scope):
         with closing(Store.reader(self.path)) as reader:
-            evidence = fusion.Evidence(Library(reader), Plan(("hobby",), **scope))
+            evidence = fusion.Evidence(reader, Plan(("hobby",), **scope))
             return list(evidence.ranked(evidence.vectors(lambda: True), 900))
 
     def test_subject_and_original_reply_only(self):

@@ -268,7 +268,6 @@ class ConversationTests(unittest.TestCase):
                 for reply in rows[1:3]:
                     self.assertEqual([r["id"] for r in branch_context(self.store, reply["id"])],
                                      [rows[0]["id"]])
-                self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM ai_jobs").fetchone()[0], 4)
 
     def test_bad_zip_crc_does_not_save_prefix_or_block_other_members(self):
         path = self.base / "broken.zip"
@@ -301,5 +300,4 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual((result["added"], result["failures"]), (2, 1))
         self.assertFalse(self.store.db.in_transaction)
         self.assertEqual([r["body"] for r in self.revisions()], ["first", "last"])
-        for table in ("sources", "ai_jobs"):
-            self.assertEqual(self.store.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 2)
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM sources").fetchone()[0], 2)

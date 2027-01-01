@@ -151,15 +151,14 @@ def _smoke_test(home):
         server.service._tick_scan()
         server.service._tick_scan()
         if (server.service._run(lambda: len(server.service.store.revisions())) != 1
-                or server.service._run(lambda: server.service.queue.totals()["pending"]) != 1
                 or source.read_bytes().decode("utf-8") != note):
-            raise RuntimeError("Synthetic note capture or classification queue failed.")
+            raise RuntimeError("Synthetic note capture failed.")
 
     with EngramWebServer(library, local_ai=False, background=False) as server:
         results = api("search?q=cobalt")["results"]
         if (len(results) != 1 or results[0]["offset"] != note.index("A cobalt")
-                or "cobalt" not in results[0]["passage"] or api("status")["ai_waiting"] != 1):
-            raise RuntimeError("Synthetic passage search or queue persistence failed.")
+                or "cobalt" not in results[0]["passage"]):
+            raise RuntimeError("Synthetic passage search failed.")
         api("shutdown", {})
         if not server.service._shutdown_event.is_set():
             raise RuntimeError("The desktop shutdown request failed.")

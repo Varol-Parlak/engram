@@ -1,12 +1,9 @@
-"""Deliberate source erasure across revisions, recorded snapshots and projections."""
+"""Deliberate source erasure across revisions, recorded snapshots and settings."""
 import json
-from pathlib import Path
 
-from . import policy
 from .intelligence import discard
 from .search import fold
 from .store import digest, now
-from . import views
 
 
 def _references(value, ids):
@@ -96,18 +93,13 @@ def reconcile_erased_sources(store):
         _scrub(store, [r for r in revisions if r["source_id"] in removed])
 
 
-def purge(library, source_id, folder: Path):
-    store = library.store
+def purge(store, source_id):
     revisions = [r for r in store.revisions() if r["source_id"] == source_id]
     if not revisions:
         raise ValueError("This source is no longer available.")
     paths = {r[k] for r in revisions for k in ("origin", "path")}
     root = revisions[0]["root"]
     tokens = {digest(path) for path in paths} | {digest(root + r["digest"]) for r in revisions}
-    # Clear verified generated pages first. A failed database transaction still
-    # leaves all authoritative records available to rebuild the pages.
-    if folder.exists():
-        views.clear_generated(folder)
     with store.db as db:
         _scrub(store, revisions)
         db.executemany("INSERT OR IGNORE INTO ignored VALUES(?,?)", [(root, token) for token in tokens])
@@ -115,9 +107,5 @@ def purge(library, source_id, folder: Path):
         db.execute("INSERT INTO events(at,actor,action,data) VALUES(?,?,?,?)",
                    (now(), "system", "Purge", "{}"))
     discard(store)
-    library.rebuild()
-    for action in policy.ACTIONS:
-        policy.stats(library, action)
     store.invalidate_index()
     store.db.execute("VACUUM")
-    views.generate_library(folder, library)

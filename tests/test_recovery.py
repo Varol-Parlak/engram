@@ -63,9 +63,7 @@ class RecoveryTests(unittest.TestCase):
 
     def test_restore_preserves_current_data_and_requires_reapproval(self):
         self.store.capture("a.md", "Backed up revision")
-        permissions = {"roots": ["approved"], "project_root": "approved", "paused": False, "startup": True,
-                       "views": ["custom"], "hints": True}
-        for key, value in permissions.items():
+        for key, value in {"roots": ["approved"], "paused": False, "startup": True}.items():
             self.store.set(key, value)
         backup = self.backup_on_day(0)
         self.store.capture("a.md", "Current revision")
@@ -74,8 +72,7 @@ class RecoveryTests(unittest.TestCase):
 
         self.assertEqual(self.store.find("current"), [])
         self.assertEqual([row["body"] for row in self.store.revisions()], ["Backed up revision"])
-        for key, value in {"roots": [], "project_root": "", "paused": True, "startup": False,
-                           "views": None, "hints": False}.items():
+        for key, value in {"roots": [], "paused": True, "startup": False}.items():
             self.assertEqual(self.store.get(key, "missing"), value)
         before, = self.root.glob("notes.pre-restore-*.db")
         with closing(Store(before)) as snapshot:
@@ -107,15 +104,6 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(len(self.store.revisions()), 1)
         self.store.set("paused", False)
         self.assertFalse(self.store.get("paused"))
-
-    def test_invalid_event_payload_rejected_before_swap(self):
-        backup = self.backup_on_day(0)
-        with closing(sqlite3.connect(backup)) as db, db:
-            db.execute("INSERT INTO events(at,actor,action,data) VALUES('today','user','Accept','broken')")
-        self.store.capture("intact.md", "Still present")
-        with self.assertRaises(ValueError):
-            restore_checked(self.store, backup)
-        self.assertEqual(self.store.revisions()[0]["body"], "Still present")
 
 
 if __name__ == "__main__":

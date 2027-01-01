@@ -9,7 +9,6 @@ from unittest.mock import patch
 
 from datetime import date
 from engram import chat_history, local_model, query_planner
-from engram.library import Library
 from engram.local_model import ModelUnavailable, chat as real_chat
 from engram.model_settings import Settings
 from engram.questions import respond
@@ -36,7 +35,7 @@ class QuestionTests(unittest.TestCase):
         event.set()
         with patch("engram.questions.answer_model.answer") as answer:
             self.assertFalse(respond(self.path, self.q, cancelled=event)["claims"])
-            for options in (dict(project="missing"), dict(since="2026-01-01"),
+            for options in (dict(since="2026-01-01"),
                             dict(until="2025-02-31"), dict(since="2025-05-01", until="2025-04-01")):
                 result = respond(self.path, self.q, **options)
                 self.assertTrue(result["error"])
@@ -67,25 +66,15 @@ class QuestionTests(unittest.TestCase):
 
     def test_followup_carries_the_previous_relative_window(self):
         with closing(Store(self.path)) as store:
-            cedar = Library(store).project("Cedar", "Synthetic project.")
-            root = f"project:{cedar}"
-            old = store.capture(f"git://{cedar}/{'a' * 40}", "aaaaaaaaaaaa Set an earlier palette.",
-                                root=root, speaker="reference", written="2025-01-08")
-            new = store.capture(f"git://{cedar}/{'b' * 40}", "bbbbbbbbbbbb Widen the table margins.",
-                                root=root, speaker="reference", written="2025-03-08")
+            old = store.capture("old.md", "Set an earlier palette.", written="2025-01-08")
+            new = store.capture("new.md", "Widen the table margins.", written="2025-03-08")
         history = [("What changed in Cedar over the past month?", "The table margins widened.")]
-        history.extend([
-            ("And then?", "There was a short review."),
-            ("Peki sonra?", "Son düzenlemeler görüşüldü."),
-            ("And after that?", "The final note mentioned the margins."),
-            ("Peki o?", "Tablo genişletildi."),
-            ("What about that?", "The team kept the layout."),
-        ])
         with patch("engram.questions.date", wraps=date) as calendar, patch(
                 "engram.questions.answer_model.answer", return_value=[]):
             calendar.today.return_value = date(2025, 3, 31)
-            self.chat.return_value = dict(period="past month", translation="Cedar", queries=["Cedar"], literals=[], scope="recent", project=1, anchor=1,
-                                          since="2025-02-28", until="2025-03-31", language="en", difference=False)
+            self.chat.return_value = dict(period="past month", translation="Cedar", queries=["Cedar"], literals=[],
+                                          scope="recent", anchor=1, since="2025-02-28", until="2025-03-31",
+                                          language="en", difference=False)
             followed = respond(self.path, "And the latest?", history=history)
             self.chat.return_value.update(since="", until="")
             overridden = respond(self.path, "And the latest?", history=history,
@@ -171,12 +160,11 @@ class QuestionTests(unittest.TestCase):
                                       "Marigold", "Marigold index", "Marigold password=hidden",
                                       "Developer: Marigold", "Marigold in 2022.")):
                 ids.append(store.capture(f"msg{n}", body, written="2022-03-04" if n == 6 else "2025-03-04",
-                                         origin=f"messages://conversation/garden#turn-{n+1}"))
+                                         origin=f"messages://conversation/garden#turn-{n + 1}"))
             with store.db:
                 store.db.execute("UPDATE revisions SET warning=1 WHERE id=?", (ids[3],))
-            # Redact only part of a token so the question itself remains eligible.
             store.forget_span(ids[2], 0, 4)
-            chat_history.apply_history(store, {}, key="messages::garden")
+            chat_history.apply_history(store, key="messages::garden")
         before = self.path.read_bytes()
         with patch("engram.questions.answer_model.answer") as answer:
             result = respond(self.path, "Marigold?", since="2024-01-01")
@@ -211,7 +199,7 @@ class QuestionTests(unittest.TestCase):
                        citations=[dict(source=1, quote="love building robots")])
         self.chat.side_effect = [
             dict(translation="woodworking", queries=["woodworking"], literals=[], scope="all",
-                 project=0, anchor=0, period="", since="", until="", language="en", difference=False),
+                 anchor=0, period="", since="", until="", language="en", difference=False),
             dict(queries=["robots"], keep=[], earlier=[]),
         ]
 
@@ -229,10 +217,9 @@ class QuestionTests(unittest.TestCase):
         self.assertEqual(answer.call_count, 2)
         self.assertEqual(result["claims"][0]["text"], u_claim["text"])
 
-        # When Round 2 yields no new sources, the assistant-only claim is preserved.
         self.chat.side_effect = [
             dict(translation="woodworking", queries=["woodworking"], literals=[], scope="all",
-                 project=0, anchor=0, period="", until="", since="", language="en", difference=False),
+                 anchor=0, period="", until="", since="", language="en", difference=False),
             dict(queries=["woodworking"], keep=[], earlier=[]),
         ]
         with patch("engram.questions.answer_model.answer", return_value=[a_claim]) as answer:

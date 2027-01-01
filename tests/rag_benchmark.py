@@ -21,7 +21,6 @@ from unittest.mock import patch
 
 from engram import answer_model, contextual, fusion, query_planner, intelligence, local_model, model_settings, questions
 from engram.conversations import import_conversations
-from engram.library import Library
 from engram.search import fold
 from engram.store import Store
 
@@ -414,7 +413,7 @@ def run(*, live=False):
                       offline=_report(offline))
         if live:
             with closing(Store.reader(database)) as store:
-                records = intelligence.snapshot(Library(store))
+                records = intelligence.snapshot(store)
             started = perf_counter()
             stats = intelligence.synchronize(database.parent / "vectors.sqlite3", records, limit=None)
             if not stats["total"] or stats["indexed"] != stats["total"]:

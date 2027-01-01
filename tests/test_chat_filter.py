@@ -9,7 +9,6 @@ import unittest
 from unittest.mock import patch
 
 from engram import chat_filter as cf, chat_history, intelligence, local_model
-from engram.library import Library
 from engram.store import Store, restore
 from engram.vectors import VectorIndex
 
@@ -74,9 +73,9 @@ class FilterTests(unittest.TestCase):
         self.assertTrue(store.find("semolina"))
         path = intelligence.vector_path(store)
         with patch.object(local_model, "embed", side_effect=lambda texts: [[1., 0.]] * len(texts)):
-            self.assertEqual(intelligence.synchronize(path, intelligence.snapshot(Library(store)))["indexed"], 6)
+            self.assertEqual(intelligence.synchronize(path, intelligence.snapshot(store))["indexed"], 6)
             self.assertEqual(cf.apply_results(store, turns, "KXU", store.ai_epoch()), 2)
-            self.assertEqual(intelligence.synchronize(path, intelligence.snapshot(Library(store)))["indexed"], 4)
+            self.assertEqual(intelligence.synchronize(path, intelligence.snapshot(store))["indexed"], 4)
         with closing(VectorIndex(path)) as index:
             keys = {r[0] for r in index.db.execute("SELECT key FROM records")}
             self.assertEqual(keys, {"r:" + rid for rid in self.ids[:2] + self.ids[4:]})
@@ -93,11 +92,11 @@ class FilterTests(unittest.TestCase):
         self.assertEqual(len(store.revisions()), 6)
         self.assertFalse(store.ai_body(self.ids[2]))
         self.assertFalse(store.ai_body(self.ids[3]))
-        self.assertEqual(chat_history.apply_history(store, {}), 0)
+        self.assertEqual(chat_history.apply_history(store), 0)
         self.assertEqual(cf.exchanges(store)[1]["eligible"], 4)
         with self.assertRaises(ValueError):
-            chat_history.apply_history(store, {}, key="gemini::other", enabled=False, exchange=self.ids[3])
-        chat_history.apply_history(store, {}, key="gemini::project", enabled=False, exchange=self.ids[3])
+            chat_history.apply_history(store, key="gemini::other", enabled=False, exchange=self.ids[3])
+        chat_history.apply_history(store, key="gemini::project", enabled=False, exchange=self.ids[3])
         self.assertFalse(store.history_sources())
         self.assertTrue(store.find("semolina"))
         self.assertEqual(cf.exchanges(store)[1]["protected"], 2)
@@ -126,7 +125,7 @@ class FilterTests(unittest.TestCase):
             for i, (speaker, body) in enumerate((("user", user), ("assistant", reply)), 1):
                 self.store.capture(f"extra/{n}/{i}", body, speaker=speaker,
                                    origin=f"messages://conversation/extra{n}#turn-{i}")
-        self.assertEqual(chat_history.apply_history(self.store, {}), 1)
+        self.assertEqual(chat_history.apply_history(self.store), 1)
         self.assertEqual(len(self.store.history_sources()), 2)
         self.assertFalse(self.store.find("simmer"))
         self.assertTrue(self.store.find("broker"))

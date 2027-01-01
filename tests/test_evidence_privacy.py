@@ -8,7 +8,6 @@ from unittest.mock import patch
 
 from engram import intelligence
 from engram.conversations import import_conversations
-from engram.library import Library
 from engram.purge import purge
 from engram.recovery import restore_checked
 from engram.store import Store
@@ -49,7 +48,7 @@ class EvidencePrivacyTests(unittest.TestCase):
         unchanged = self.store.capture("other.md", "Independent note.")
         self.store.capture("credential.md", '"password": "synthetic-example"')
         path = intelligence.vector_path(self.store)
-        args = self.store.path, path, {}
+        args = self.store.path, path
         sent = []
 
         def embed(texts):
@@ -85,7 +84,7 @@ class EvidencePrivacyTests(unittest.TestCase):
         self.store.backup(backup)
         self.store.forget_span(rid, 0, len("Private phrase"))
         sid = next(row["source_id"] for row in self.store.revisions() if row["id"] == erased)
-        purge(Library(self.store), sid, self.home / "Views")
+        purge(self.store, sid)
         epoch = self.store.ai_epoch()
         restore_checked(self.store, backup)
         self.assertNotEqual(epoch, self.store.ai_epoch())

@@ -7,7 +7,6 @@ from time import monotonic
 
 from . import answer_model, ask_retrieval, chat_history, fusion, local_model, model_settings, query_planner
 from .threads import adjacent_turns
-from .library import Library
 from .local_model import ModelError
 from .store import Store
 
@@ -28,7 +27,7 @@ def result(error="", sources=None, claims=None, generation_model=None):
     return data
 
 
-def respond(database, question, project=None, since="", until="", history=(), cancelled=None):
+def respond(database, question, since="", until="", history=(), cancelled=None):
     """Retrieve on an independent read snapshot and release it before generation."""
     with closing(Store.reader(database)) as guard:
         epoch = guard.ai_epoch()
@@ -44,7 +43,7 @@ def respond(database, question, project=None, since="", until="", history=(), ca
                    and ask_retrieval._safe(q) and ask_retrieval._safe(a)]
         end = monotonic() + (BUDGET * 2 if settings.think else BUDGET)
         with local_model.request_guard(current), local_model.deadline(end):
-            response = _respond(database, question, project, since, until, history, current, end)
+            response = _respond(database, question, since, until, history, current, end)
         if not current():
             return result("The library changed. Ask again to use the current evidence.")
         for row in response["sources"]:
@@ -53,7 +52,7 @@ def respond(database, question, project=None, since="", until="", history=(), ca
         return response
 
 
-def _respond(database, question, project, since, until, history, current, end):
+def _respond(database, question, since, until, history, current, end):
     question = question.strip()
     if not question:
         return result("Enter a question.")
@@ -68,12 +67,9 @@ def _respond(database, question, project, since, until, history, current, end):
     history = list(history)[-ask_retrieval.HISTORY_LIMIT:]
     with closing(Store.reader(database)) as store:
         settings = model_settings.Settings.from_store(store)
-        library = Library(store)
-        if project and project not in library.projects:
-            return result("The selected project is no longer available.")
         with local_model.deadline(end - RESERVE):
-            plan = query_planner.plan(library, question, history, settings, today=date.today(),
-                                      project=project, since=since, until=until)
+            plan = query_planner.plan(store, question, history, settings, today=date.today(),
+                                      since=since, until=until)
         if not current():
             return result()
         try:
@@ -87,7 +83,7 @@ def _respond(database, question, project, since, until, history, current, end):
         for attempt in range(MAX_ROUNDS):
             if not current() or (attempt and monotonic() >= end - RESERVE):
                 break
-            evidence = fusion.Evidence(library, plan)
+            evidence = fusion.Evidence(store, plan)
             try:
                 with local_model.deadline(end - RESERVE):
                     vectors = evidence.vectors(current)
@@ -164,8 +160,7 @@ def _respond(database, question, project, since, until, history, current, end):
             plan = replace(plan, queries=(question, *fresh))
         if best:
             return best
-        count = chat_history.matching_history_count(library, question, project=plan.project,
-                                                   since=plan.since, until=plan.until)
+        count = chat_history.matching_history_count(store, question, since=plan.since, until=plan.until)
         if count:
             messages = "message is" if count == 1 else "messages are"
             return result(f"No matching active evidence found ({count} matching {messages} marked "

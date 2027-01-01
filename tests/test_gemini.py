@@ -4,7 +4,6 @@ import tempfile
 import unittest
 
 from engram.gemini import import_gemini
-from engram.library import Library
 from engram.store import Store
 
 
@@ -48,12 +47,8 @@ class GeminiTests(unittest.TestCase):
         self.assertEqual(self.store.revisions(), before)
 
     def test_matching_inbox_and_gemini_ideas_have_independent_evidence(self):
-        lib = Library(self.store)
         idea = "Idea: add a reading list"
         inbox = self.store.capture("idea.md", idea, root=str(self.base), written="2025-04-01")
-        lib.queue_local(inbox, [dict(title="reading list", kind="idea", state="suggested",
-                                     quote=idea, project_id=None)])
-        item = lib.accept(next(iter(lib.proposals)))
         result = self.load({"conversations": [
             {"messages": [
                 {"role": "user", "content": idea, "timestamp": "2025-04-02T00:00:00Z"},
@@ -65,14 +60,7 @@ class GeminiTests(unittest.TestCase):
             {"type": "digest", "messages": [{"role": "user", "content": "Decision: delete the website"}]},
         ]})
         self.assertEqual((result["added"], result["skipped"]), (3, 3))
-        # The imported user message can be attached by hand. A copy must
-        # never count as a second independent preference or new memory.
-        copy = next(r for r in self.store.revisions() if r["speaker"] == "user" and r["id"] != inbox)
-        lib.manual("reading list", "idea", "suggested", None, item_id=item, revision_id=copy["id"], quote=idea)
-        self.assertEqual(len(lib.items), 1)
-        self.assertEqual({e["revision_id"] for e in lib.items[item]["evidence"]},
-                         {inbox, copy["id"]})
-        gemini = copy
+        gemini = next(r for r in self.store.revisions() if r["speaker"] == "user" and r["id"] != inbox)
         self.assertTrue(gemini["path"].startswith("gemini://"))
         self.assertEqual(len([r for r in self.store.revisions() if r["speaker"] == "assistant"]), 2)
 

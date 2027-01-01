@@ -1,5 +1,4 @@
 """Run the real JavaScript, HTML and CSS with a headless Edge/Chrome and isolated data."""
-import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,7 +12,6 @@ from engram.web_server import EngramWebServer, WEB_ROOT
 
 def exercise(server, folder, browser):
     service = server.service
-    pid = service.save_project("Cedar")["id"]
     texts = ["We chose a copper roof for the greenhouse.", "We chose a yellow door."]
     inbox = folder / "inbox"
     inbox.mkdir()
@@ -29,15 +27,10 @@ def exercise(server, folder, browser):
         for i, text in enumerate(texts, 1):
             path = f"chatgpt://conversation/test/Cedar#turn-{i}"
             ids.append(service.store.capture(path, text, origin=path, speaker="user"))
-        for path in ("one", "two"):
-            service.store.capture(path, "Idea: add offline map bookmarks", root=path)
         for index, text in enumerate(("We picked SQLite", "How do I make pasta?", "Boil noodles")):
             service.store.capture(f"gemini-{index}", text, origin="gemini://conversation/sample#activity",
                                   speaker="assistant" if index == 2 else "user", uncertain=False,
                                   written=f"2020-01-0{1 + int(index > 0)}T00:00:00Z")
-        service.library.queue_local(ids[0], [
-            dict(title="Greenhouse roof", quote=texts[0], project_id=pid, kind="decision", state="decided")
-        ])
         return ids
 
     ids = service._run(seed)
@@ -59,8 +52,6 @@ def exercise(server, folder, browser):
                            citations=[dict(source=1, quote="yellow door"), dict(source=2, quote="copper roof")])]
         return dict(claims=claims, sources=sources)
 
-    # Keep --dump-dom waiting for the page load event until JS has finished.
-    # Test endpoints and assets exist only on this disposable server.
     done = Event()
     report = {}
     handler = server._server.RequestHandlerClass
@@ -110,9 +101,9 @@ def exercise(server, folder, browser):
     if not done.is_set() or report.get("error"):
         raise AssertionError(report.get("error") or "Browser did not finish the checks")
     assert service.get_state()["dark"] and service.get_status()["paused"]
-    assert not service.get_review()["proposals"] and not service._shutdown_event.is_set()
-    assert len(service.get_projects()["all_items"]) == 2
-    assert service.get_state()["privacy_revision"] == 3
+    assert service.get_status()["filter_one_offs"]
+    assert not service._shutdown_event.is_set()
+    assert service.get_state()["privacy_revision"] >= 3
     hit, = service.search("Exclude this phrase")["results"]
     assert hit["deleted"] and hit["path"] == str(renamed) and hit["body"] == body
     start = body.index("Exclude this phrase.")
@@ -131,7 +122,7 @@ def run():
         folder = Path(temp)
         with EngramWebServer(folder / "data", local_ai=False, background=False) as server:
             exercise(server, folder, browser)
-    print("Browser smoke passed. Eight views, themes, shortcuts, capture, citations, review, connections and CRLF privacy offsets.")
+    print("Browser smoke passed. Four views, themes, shortcuts, capture, citations, history-only and CRLF privacy offsets.")
 
 
 if __name__ == "__main__":

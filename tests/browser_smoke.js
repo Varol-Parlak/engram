@@ -33,14 +33,10 @@
     one(selector).dispatchEvent(new Event("input", { bubbles: true }));
   };
   const check = async () => {
-    await visible("#dash-open-project");
-    await click("#dash-open-timeline");
-    await click("#tl-stale");
-    await click("#tl-close");
-    const tabs = ["#dash-folders", "#search-input", "#ask-input", "#conv-jump", "#rf-title",
-                  "#pr-new", "#cn-scan", "#st-add-folder"];
-    const focus = ["[data-pid].selected", "#search-input", "#ask-input", "#conv-search",
-                   "[data-prop].selected", "[data-prid].selected", "#cn-scan", "#st-add-folder"];
+    await visible("#ask-input");
+    const tabs = ["#ask-input", "#search-input", "#conv-jump", "#st-add-folder"];
+    const focus = ["#ask-input", "#search-input", "#conv-search", "#st-add-folder"];
+    if (document.querySelectorAll(".nav-item").length !== 4) throw Error("Expected exactly 4 nav tabs");
     for (const dark of [false, true]) {
       if (dark) key("D", true, true);
       await wait(() => document.documentElement.classList.contains("dark") === dark, "theme toggle");
@@ -53,7 +49,7 @@
       }
     }
     key("Tab");
-    await visible("#dash-folders");
+    await visible("#ask-input");
     key("F1", false);
     await click("#modal-close");
     key("l");
@@ -98,7 +94,7 @@
     if (drawerLabels() !== "[1]Door|[2]Roof") throw Error("Missing fallback passages");
     await click("#ask-clear");
     if (one("[data-cite-src], [data-src-idx]")) throw Error("Clear left a stale citation");
-    key("4");
+    key("3");
     await click("#conv-open-cur");
     await wait(() => one("#modal-card").textContent.includes("copper roof"), "saved conversation");
     await click("#modal-close");
@@ -110,13 +106,7 @@
     await click('[data-history-idx="2"]');
     await click("#cf-ok");
     await wait(() => !one("#conv-head").textContent.includes("2 in history only"), "restored exchange");
-    key("5");
-    await click("#rf-accept");
-    await wait(() => !one("#rf-accept"), "proposal acceptance");
-    await click("#rev-activity");
-    await visible("[data-undo]");
-    await click("#modal-close");
-    key("8");
+    key("4");
     await click("#st-add-folder");
     await click("#cf-cancel");
     if (one("[data-rm-folder]")) throw Error("Cancelled folder was approved");
@@ -128,15 +118,7 @@
     await visible("#cf-cancel");
     if (!one("#modal-card").textContent.includes("original.sqlite3")) throw Error("Missing backup path");
     await click("#cf-cancel");
-    key("7");
-    await click("#cn-scan");
-    await visible("#cn-combine");
     await scan("add");
-    await wait(() => !one("#cn-combine") && one("#stage").textContent.includes("Library changed"), "stale findings removed");
-    await click("#cn-scan");
-    await click("#cn-combine");
-    await click("#cf-ok");
-    await wait(() => !one("#cn-combine"), "merge duplicate evidence");
     key("l");
     await visible("#search-input");
     type("#search-input", "Windows");
@@ -147,26 +129,13 @@
     await wait(() => one("#search-list")?.textContent.includes("new ending"), "edit");
     await scan("delete");
     await wait(() => one("#search-meta")?.textContent.includes("Deleted"), "deletion");
-    key("8");
+    key("4");
     await click("#st-pause");
     await wait(() => one("#st-pause").textContent.includes("Resume"), "pause capture");
     await click("#st-model");
     await click("#modal-close");
-    await click("#st-automation");
-    await click("#au-index-only");
-    await click("#au-filter");
-    await click("#au-organize");
-    await click("#au-save");
-    await wait(() => !one("#au-save")?.getClientRects().length, "save automation");
-    key("5");
-    await click("#rev-switch");
-    await wait(() => one("#rev-switch")?.textContent.includes("Needs review"), "optional reports");
-    key("8");
-    await click("#st-automation");
-    await visible("#au-organize");
-    if (!one("#au-organize").checked || !one("#au-index-only").checked || !one("#au-filter").checked)
-      throw Error("Organizer setting was lost");
-    await click("#modal-close");
+    await click("#st-filter-one-offs");
+    await wait(() => one("#st-filter-one-offs")?.checked, "filter one-offs");
     key("l");
     await visible("#search-input");
     type("#search-input", "Exclude this phrase");

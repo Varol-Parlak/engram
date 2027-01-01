@@ -1,21 +1,17 @@
-/* Engram — Minimalist local desktop SPA */
+/* Engram — Lean 4-tab local RAG desktop UI */
 (() => {
   "use strict";
 
   const TOKEN = document.querySelector('meta[name="engram-token"]')?.content || "";
-  const VIEWS = ["dashboard", "search", "ask", "conversations", "review", "projects", "connections", "status"];
+  const VIEWS = ["ask", "search", "conversations", "status"];
 
   const state = {
-    view: "dashboard",
+    view: "ask",
     dark: false,
     meta: {},
-    dashboard: { data: null, selectedId: null },
-    search: { q: "", source: "", since: "", until: "", project: "all", mode: "Words", results: [], projects: [], selectedIdx: 0, timer: null, request: 0, suggested: null },
-    ask: { history: [], turns: [], sources: [], selectedSource: 0, busy: false, status: "", project: "all", since: "", until: "", draft: "", pending: "", request: null, projects: null },
+    search: { q: "", source: "", since: "", until: "", mode: "Words", results: [], selectedIdx: 0, timer: null, request: 0 },
+    ask: { history: [], turns: [], sources: [], selectedSource: 0, busy: false, status: "", since: "", until: "", draft: "", pending: "", request: null },
     conv: { q: "", provider: "All providers", providers: ["All providers"], list: [], selectedKey: null, turnIdx: 0, timer: null, request: 0 },
-    review: { data: null, selectedId: null, incomingIdx: 0, existingIdx: 0, openedAt: 0 },
-    projects: { data: null, selectedPid: null, selectedItemId: null, evidenceIdx: 0 },
-    connections: { data: null, filter: "all", selectedId: null, request: 0 },
     status: { data: null },
   };
 
@@ -27,7 +23,6 @@
   const modalOpen = () => !$("#modal-root").classList.contains("hidden");
   let updating = false;
   let viewRefresh = false;
-  let announcedConflicts = "";
   let exiting = false;
   let dialogFocus;
   let onDismiss;
@@ -45,7 +40,7 @@
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
     if (!data.cancelled && !data.preview && ["/api/search/exclude", "/api/search/remember", "/api/search/purge",
-        "/api/conversations/remember", "/api/items/forget", "/api/status/restore"].includes(path)) {
+        "/api/conversations/remember", "/api/status/restore"].includes(path)) {
       invalidateEvidence();
     }
     return data;
@@ -54,16 +49,11 @@
   function invalidateEvidence() {
     resetAsk("Evidence changed. Start a new conversation.");
     state.ask.draft = "";
-    state.ask.projects = null;
     window.getSelection()?.removeAllRanges();
     state.search.request++;
-    state.search.suggested = null;
     state.search.results = [];
-    state.search.projects = [];
     state.conv.request++;
     state.conv.list = [];
-    state.connections.request++;
-    state.connections.data = state.dashboard.data = state.projects.data = state.review.data = null;
     viewRefresh = true;
   }
 
@@ -85,10 +75,6 @@
 
   function updateSidebarChrome(meta) {
     state.meta = meta;
-    const badge = $("#review-badge");
-    const count = meta.review_count || 0;
-    badge.textContent = count;
-    badge.classList.toggle("hidden", count === 0);
     const dot = $("#status-dot");
     dot.className = "status-dot" + (!meta.ai_available || meta.paused ? " warn" : !meta.local_ai ? " off" : "");
     const idx = meta.index_stats;
@@ -112,7 +98,6 @@
       const meta = await api("/api/state");
       const privacyChanged = previous.privacy_revision !== meta.privacy_revision;
       if (privacyChanged) {
-        // These changes may also originate from a second window.
         if (modalOpen()) closeModal();
         invalidateEvidence();
         if (state.view === "ask") $("#stage").replaceChildren();
@@ -120,51 +105,22 @@
         resetAsk("Evidence changed. Start a new conversation.");
         if (state.view === "ask") viewRefresh = true;
       }
-      if (previous.revision !== meta.revision || previous.review_count !== meta.review_count) viewRefresh = true;
+      if (previous.revision !== meta.revision) viewRefresh = true;
       const query = state.search.q.trim();
       if (state.view === "search" && previous.index_revision !== meta.index_revision &&
           query.length >= 2 && !query.startsWith('"')) viewRefresh = true;
       updateSidebarChrome(meta);
       if (modalOpen()) return;
-      if (state.view === "search" && meta.manual_review &&
-          meta.manual_review.revision !== previous.manual_review?.revision &&
-          meta.manual_review.source === state.search.suggested && meta.review_count &&
-          !window.getSelection()?.toString()) {
-        state.search.suggested = null;
-        viewRefresh = false;
-        await navigate("review");
-      }
       if (live && state.view === "status") await renderStatus(true);
       if (viewRefresh && !modalOpen() && (privacyChanged || !window.getSelection()?.toString())) {
         viewRefresh = false;
-        if (state.view === "review") await renderReview();
-        if (state.view === "dashboard") await renderDashboard();
-        if (state.view === "projects") await renderProjects();
-        if (state.view === "connections") await renderConnections();
         if (state.view === "search") runSearch();
-        if (state.view === "ask" && !state.ask.busy) await renderAsk({ focus: false, preserveScroll: true, refresh: true });
+        if (state.view === "ask" && !state.ask.busy) await renderAsk({ focus: false, preserveScroll: true });
         if (state.view === "conversations" && privacyChanged) await loadConversations();
       }
-      if (meta.view_conflicts?.length && !modalOpen() && JSON.stringify(meta.view_conflicts) !== announcedConflicts) {
-        confirmViews(meta.view_conflicts);
-      }
-      if (!meta.view_conflicts?.length) announcedConflicts = "";
     } catch (error) {
       if (!exiting) $("#sidebar-status-text").textContent = error.message;
     } finally { updating = false; }
-  }
-
-  async function confirmViews(conflicts) {
-    announcedConflicts = JSON.stringify(conflicts);
-    const ok = await confirmModal("Edited Markdown views", "Copies are in Saved edits. Regenerate these pages? You can also rebuild them later in Status.\n\n" + conflicts.join("\n"), "Regenerate");
-    if (ok) await rebuildViews(true);
-  }
-
-  async function rebuildViews(confirm = false) {
-    const result = await api("/api/status/rebuild", { method: "POST", body: { confirm } });
-    if (result.conflicts?.length) return confirmViews(result.conflicts);
-    toast(result.notice);
-    refreshChrome();
   }
 
   /* ---- Modal helper ---- */
@@ -220,6 +176,7 @@
     });
   }
 
+
   /* ---- Navigation ---- */
   function setActiveNav(view) {
     document.querySelectorAll(".nav-item").forEach((b) => {
@@ -229,156 +186,24 @@
 
   async function navigate(view, opts = {}) {
     if (exiting) return;
-    if (!VIEWS.includes(view)) view = "dashboard";
+    if (!VIEWS.includes(view)) view = "ask";
     if (view !== state.view) {
       clearTimeout(state.search.timer);
       clearTimeout(state.conv.timer);
       state.search.request++;
-      state.search.suggested = null;
       state.conv.request++;
-      if (view === "review") {
-        state.review.openedAt = performance.now();
-        state.review.optional = false;
-      }
       $("#stage").replaceChildren();
     }
     state.view = view;
     setActiveNav(view);
-    if (view === "dashboard") await renderDashboard();
+    if (view === "ask") await renderAsk(opts);
     else if (view === "search") await renderSearch(opts);
-    else if (view === "ask") await renderAsk({ ...opts, refresh: true });
     else if (view === "conversations") await renderConversations(opts);
-    else if (view === "review") await renderReview();
-    else if (view === "projects") await renderProjects(opts);
-    else if (view === "connections") await renderConnections();
     else if (view === "status") await renderStatus(false, true);
     if (state.view === view && !modalOpen() && opts.focus !== false) {
-      if (view === "dashboard") ($("[data-pid].selected") || $("#dash-folders"))?.focus();
-      if (view === "review") ($("[data-prop].selected") || $("#rev-activity"))?.focus();
-      if (view === "projects") ($("[data-prid].selected") || $("#pr-new"))?.focus();
-      if (view === "connections") $("#cn-scan")?.focus();
       if (view === "status") $("#st-add-folder")?.focus();
     }
     refreshChrome();
-  }
-
-  /* ---- View 1: Dashboard ---- */
-  async function renderDashboard() {
-    const stage = $("#stage");
-    const data = await api("/api/dashboard");
-    if (state.view !== "dashboard") return;
-    const focused = document.activeElement;
-    state.dashboard.data = data;
-    if (!data.projects.some((p) => p.id === state.dashboard.selectedId)) {
-      state.dashboard.selectedId = data.projects[0]?.id || null;
-    }
-    const sel = data.projects.find((p) => p.id === state.dashboard.selectedId) || null;
-    stage.innerHTML = `
-      <div class="view">
-        <div class="view-header">
-          <div>
-            <h1 class="view-title">Dashboard</h1>
-            <p class="view-subtitle">Active projects, open tasks, and quiet follow-ups.</p>
-          </div>
-          <div class="header-actions">
-            <button type="button" class="btn" id="dash-folders">${ico("folder", 14)}<span>Project folders</span></button>
-          </div>
-        </div>
-
-        <div class="metric-strip">
-          <div class="metric-cell">
-            <span class="metric-value">${data.metrics.active_projects.toLocaleString()}</span>
-            <span class="metric-label">Active projects</span>
-          </div>
-          <div class="metric-cell">
-            <span class="metric-value">${data.metrics.open_tasks.toLocaleString()}</span>
-            <span class="metric-label">Open tasks</span>
-          </div>
-          <div class="metric-cell">
-            <span class="metric-value">${data.metrics.unfinished_ideas.toLocaleString()}</span>
-            <span class="metric-label">Unfinished ideas</span>
-          </div>
-        </div>
-
-        <div class="split-2">
-          <section class="card">
-            <div class="pane-head">
-              <h2 class="section-label">Active projects</h2>
-              <span class="row-meta">${data.projects.length} tracked</span>
-            </div>
-            <div class="list-scroll" id="dash-project-list">
-              ${data.projects.length ? data.projects.map((p) => `
-                <button type="button" class="list-row ${p.id === state.dashboard.selectedId ? "selected" : ""}" data-pid="${esc(p.id)}">
-                  <div style="min-width:0">
-                    <div class="row-title">${esc(p.name)}</div>
-                    <div class="row-meta">${esc(p.last_activity || "No recent activity")}</div>
-                  </div>
-                  <span class="pill tabular">${p.open_work} open</span>
-                </button>
-              `).join("") : `
-                <div class="empty">
-                  <p class="empty-title">No active projects</p>
-                  <p class="empty-desc">Track a folder of projects or add one manually in Projects.</p>
-                </div>
-              `}
-            </div>
-          </section>
-
-          <section class="card">
-            <div class="pane-head">
-              <h2 class="section-label">${sel ? "Selected project" : "Overview"}</h2>
-              ${sel ? `<span class="pill">${esc(sel.status)}</span>` : ""}
-            </div>
-            <div class="pane-body">
-              ${sel ? `
-                <h3 style="margin:0 0 8px;font-family:var(--font-display);font-size:19px;font-weight:600;letter-spacing:-0.02em">${esc(sel.name)}</h3>
-                <p class="muted" style="margin:0 0 20px;line-height:1.6">${esc(sel.summary)}</p>
-                <div style="border-top:1px solid var(--line);padding-top:16px">
-                  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
-                    <h4 class="section-label">Forgotten work${sel.stale_count ? ` · ${sel.stale_count}` : ""}</h4>
-                  </div>
-                  ${sel.stale.length ? sel.stale.map((item) => `
-                    <button type="button" class="list-row" style="padding:9px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:7px" data-open-item="${esc(item.item_id)}" data-item-pid="${esc(sel.id)}">
-                      <span class="row-title">${item.likely_complete ? `<span class="pill pill-accent" style="margin-right:6px">Likely complete</span>` : ""}${esc(item.text)}</span>
-                      <span class="row-meta">${esc(item.written)}</span>
-                    </button>
-                  `).join("") : `<p class="muted" style="margin:0;font-size:12.5px">No open work inactive for 30 days.</p>`}
-                </div>
-              ` : `
-                <div class="empty">
-                  <p class="empty-title">Your project overview</p>
-                  <p class="empty-desc">Use Project folders to track a local workspace folder, or create a project in the Projects tab.</p>
-                </div>
-              `}
-            </div>
-            ${sel ? `
-              <div class="pane-foot" style="justify-content:flex-start">
-                <button type="button" class="btn btn-primary" id="dash-open-project">Open project</button>
-                <button type="button" class="btn" id="dash-open-timeline">${ico("clock", 14)}<span>Timeline</span></button>
-              </div>
-            ` : ""}
-          </section>
-        </div>
-      </div>
-    `;
-
-    if (focused.dataset.pid) $("[data-pid].selected")?.focus();
-    $("#dash-folders").onclick = openWatchModal;
-    stage.querySelectorAll("[data-pid]").forEach((btn) => {
-      btn.onclick = () => {
-        if (state.dashboard.selectedId === btn.dataset.pid) return;
-        state.dashboard.selectedId = btn.dataset.pid;
-        renderDashboard();
-      };
-      btn.ondblclick = () => navigate("projects", { projectId: btn.dataset.pid });
-    });
-    stage.querySelectorAll("[data-open-item]").forEach((btn) => {
-      btn.onclick = () => navigate("projects", { projectId: btn.dataset.itemPid, itemId: btn.dataset.openItem });
-    });
-    if (sel) {
-      $("#dash-open-project").onclick = () => navigate("projects", { projectId: sel.id });
-      $("#dash-open-timeline").onclick = () => openTimelineModal(sel.id);
-    }
   }
 
   /* ---- View 2: Search ---- */
@@ -431,21 +256,18 @@
     const request = ++s.request;
     const current = () => s.request === request && state.view === "search";
     const qs = new URLSearchParams({
-      q: s.q, source: s.source, since: s.since, until: s.until, project: s.project, semantic: semantic ? "1" : "0",
+      q: s.q, source: s.source, since: s.since, until: s.until, semantic: semantic ? "1" : "0",
     });
     try {
       const data = await api(`/api/search?${qs}`);
       if (!current()) return;
       s.results = data.results;
       s.mode = data.mode;
-      s.projects = data.projects;
-      $("#f-project").innerHTML = `<option value="all">All projects</option>` + s.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === s.project ? "selected" : ""}>${esc(p.name)}</option>`).join("");
-      s.project = $("#f-project").value;
       if (s.selectedIdx >= s.results.length) s.selectedIdx = 0;
       paintSearchResults();
       if (!semantic && s.q.trim().length >= 2 && !s.q.trim().startsWith('"') && state.meta.local_ai && state.meta.ai_available) {
         const qSnap = s.q;
-        const sem = await api(`/api/search?${new URLSearchParams({ q: qSnap, source: s.source, since: s.since, until: s.until, project: s.project, semantic: "1" })}`);
+        const sem = await api(`/api/search?${new URLSearchParams({ q: qSnap, source: s.source, since: s.since, until: s.until, semantic: "1" })}`);
         if (current() && sem.mode === "Words + vectors" && !window.getSelection()?.toString() && !modalOpen()) {
           const selected = s.results[s.selectedIdx];
           s.selectedIdx = Math.max(0, sem.results.findIndex((r) => r.id === selected?.id && r.offset === selected?.offset));
@@ -472,8 +294,7 @@
     list.innerHTML = s.results.length ? s.results.map((r, i) => `
       <button type="button" class="list-row list-row-col ${i === s.selectedIdx ? "selected" : ""}" data-sidx="${i}">
         <div style="display:flex;align-items:center;gap:8px;width:100%">
-          <span class="row-meta" ${r.uncertain ? 'title="Estimated date"' : ""}>${esc(r.card ? r.origin : r.written + (r.uncertain ? " ?" : ""))}</span>
-          ${r.card ? `<span class="pill">Card</span>` : ""}
+          <span class="row-meta" ${r.uncertain ? 'title="Estimated date"' : ""}>${esc(r.written + (r.uncertain ? " ?" : ""))}</span>
           ${r.deleted ? `<span class="pill pill-warn">Deleted</span>` : ""}
         </div>
         <div class="row-snippet">${esc((r.passage || r.body || "").slice(0, 220))}</div>
@@ -485,7 +306,7 @@
       </div>
     `;
     list.querySelectorAll("[data-sidx]").forEach((btn) => {
-      btn.onclick = () => { s.suggested = null; s.selectedIdx = Number(btn.dataset.sidx); paintSearchResults(); };
+      btn.onclick = () => { s.selectedIdx = Number(btn.dataset.sidx); paintSearchResults(); };
     });
 
     if (focused) $(".selected", list)?.focus();
@@ -494,32 +315,30 @@
     const foot = $("#search-foot");
     if (!row) {
       meta.innerHTML = `<span class="muted">Select a result to inspect its passage.</span>`;
-      preview.innerHTML = `<div class="empty"><p class="empty-desc">Search your projects, notes, and imported AI conversations.</p></div>`;
+      preview.innerHTML = `<div class="empty"><p class="empty-desc">Search your notes and imported AI conversations.</p></div>`;
       foot.innerHTML = "";
       return;
     }
     const flags = (row.deleted ? " · Deleted" : "") + (row.warning ? " · Possible secret" : "");
     meta.innerHTML = `
       <div style="min-width:0">
-        <div class="row-title">${esc(row.card ? `${row.origin} · Local library` : row.thread_label)}</div>
-        ${!row.card && !row.threaded && row.path && row.path !== row.origin ? `<div class="row-meta">Current path · ${esc(row.path)}</div>` : ""}
-        <div class="row-meta">${esc(row.card ? "Project or memory card" : `${row.speaker} · Captured ${row.captured}${flags}`)}</div>
+        <div class="row-title">${esc(row.thread_label)}</div>
+        ${!row.threaded && row.path && row.path !== row.origin ? `<div class="row-meta">Current path · ${esc(row.path)}</div>` : ""}
+        <div class="row-meta">${esc(`${row.speaker} · Captured ${row.captured}${flags}`)}</div>
       </div>
     `;
-    const offset = row.card || row.offset < 0 ? -1 : Array.from(row.body).slice(0, row.offset).join("").length;
-    preview.innerHTML = `<div class="prose" id="search-prose" tabindex="0">${row.card ? esc(row.body) : highlightMatch(row.body, offset, row.passage)}</div>`;
+    const offset = row.offset < 0 ? -1 : Array.from(row.body).slice(0, row.offset).join("").length;
+    preview.innerHTML = `<div class="prose" id="search-prose" tabindex="0">${highlightMatch(row.body, offset, row.passage)}</div>`;
     preview.scrollTop = 0;
     $("mark", preview)?.scrollIntoView({ block: "nearest" });
     foot.innerHTML = `
       <div class="action-wrap">
-        <button type="button" class="btn btn-sm" id="s-exclude" ${row.card ? "disabled" : ""}>Exclude selection</button>
+        <button type="button" class="btn btn-sm" id="s-exclude">Exclude selection</button>
         <button type="button" class="btn btn-sm" id="s-remember" ${row.can_remember ? "" : "disabled"}>Remember again</button>
       </div>
       <div class="action-wrap">
-        <button type="button" class="btn btn-sm btn-danger" id="s-purge" ${row.card ? "disabled" : ""}>Purge</button>
-        <button type="button" class="btn btn-sm" id="s-suggest" ${row.can_suggest ? "" : "disabled"}>Suggest</button>
+        <button type="button" class="btn btn-sm btn-danger" id="s-purge">Purge</button>
         <button type="button" class="btn btn-sm" id="s-thread" ${row.threaded ? "" : "disabled"}>Conversation</button>
-        <button type="button" class="btn btn-sm btn-primary" id="s-file">${row.card ? "Open project" : "File passage"}</button>
       </div>
     `;
 
@@ -532,22 +351,10 @@
         try { const r = await api("/api/search/remember", { method: "POST", body: span }); toast(r.notice); runSearch(); } catch (e) { toast(e.message, true); }
       }
     };
-    $("#s-suggest").onclick = async () => {
-      s.suggested = row.id;
-      try { const r = await api("/api/search/suggest", { method: "POST", body: { revision_id: row.id } }); toast(r.notice); refreshChrome(); }
-      catch (e) { s.suggested = null; toast(e.message, true); }
-    };
     $("#s-thread").onclick = () => openThreadModal(row.id);
     $("#s-purge").onclick = async () => {
-      if (await confirmModal("Permanently remove source", `Remove all stored versions and linked evidence for ${row.path}? Items supported only by this source disappear and future scans ignore this path. Originals, backups and exports may retain the text. This cannot be undone.`, "Purge source", true)) {
+      if (await confirmModal("Permanently remove source", `Remove all stored versions for ${row.path}? Future scans ignore this path. Originals, backups and exports may retain the text. This cannot be undone.`, "Purge source", true)) {
         try { const r = await api("/api/search/purge", { method: "POST", body: { source_id: row.source_id } }); toast(r.notice); runSearch(); refreshChrome(); } catch (e) { toast(e.message, true); }
-      }
-    };
-    $("#s-file").onclick = () => {
-      if (row.card) {
-        navigate("projects", { projectId: row.project_id, itemId: row.id.startsWith("i:") ? row.id.slice(2) : null });
-      } else {
-        openItemModal({ row, projectId: s.project === "all" ? state.projects.selectedPid : s.project });
       }
     };
   }
@@ -559,14 +366,13 @@
       <div class="view">
         <div class="search-shell">
           <span class="search-ico">${ico("search", 16)}</span>
-          <input type="text" class="input input-lg" id="search-input" placeholder='Search notes, projects, and conversations — use "quotes" for exact phrases' value="${esc(s.q)}">
+          <input type="text" class="input input-lg" id="search-input" placeholder='Search notes and conversations — use "quotes" for exact phrases' value="${esc(s.q)}">
           <span class="search-mode" id="search-mode">${esc(s.mode)}</span>
         </div>
         <div class="filter-bar">
           <input type="text" class="input" id="f-source" placeholder="Source contains…" value="${esc(s.source)}">
           <input type="text" class="input" id="f-since" placeholder="From YYYY-MM-DD" value="${esc(s.since)}" style="width:140px">
           <input type="text" class="input" id="f-until" placeholder="To YYYY-MM-DD" value="${esc(s.until)}" style="width:140px">
-          <select class="select" id="f-project"><option value="all">All projects</option></select>
           <span class="spacer"></span>
           <span class="row-meta" id="search-count"></span>
         </div>
@@ -586,7 +392,6 @@
     const input = $("#search-input");
     const sched = () => {
       s.request++;
-      s.suggested = null;
       s.selectedIdx = 0;
       clearTimeout(s.timer);
       s.timer = setTimeout(() => runSearch(false), 140);
@@ -595,27 +400,16 @@
     $("#f-source").oninput = (e) => { s.source = e.target.value; sched(); };
     $("#f-since").oninput = (e) => { s.since = e.target.value; sched(); };
     $("#f-until").oninput = (e) => { s.until = e.target.value; sched(); };
-    $("#f-project").onchange = (e) => { s.suggested = null; s.project = e.target.value; runSearch(false); };
 
     if (opts.focus !== false) { input.focus(); input.select(); }
     await runSearch(false);
   }
 
-  /* ---- View 3: Ask Engram ---- */
+  /* ---- View 2: Ask Engram ---- */
   async function renderAsk(opts = {}) {
     const a = state.ask;
     const stage = $("#stage");
-    if (opts.refresh || !a.projects) {
-      const data = await api("/api/projects");
-      if (state.view !== "ask") return;
-      a.projects = data.projects.filter((p) => !p.unfiled);
-      if (a.project !== "all" && !a.projects.some((p) => p.id === a.project)) {
-        a.project = "all";
-        resetAsk("Scope changed. Start a new conversation.");
-      }
-    }
     const focused = document.activeElement;
-    const projects = a.projects;
     const oldScroll = $("#ask-thread")?.scrollTop;
     const selSrc = a.sources[a.selectedSource] || null;
     stage.innerHTML = `
@@ -643,10 +437,10 @@
             ` : `
               <div class="ask-welcome ${a.busy ? "hidden" : ""}">
                 <h1>Ask your library</h1>
-                <p>Answers stay grounded in exact citations from your local notes, projects, and conversations.</p>
+                <p>Answers stay grounded in exact citations from your local notes and conversations.</p>
                 <div class="starter-grid">
-                  <button type="button" class="btn btn-sm" data-starter="What changed in the last month?">What changed in the last month?</button>
-                  <button type="button" class="btn btn-sm" data-starter="Which tasks are still open across my projects?">Open tasks across projects</button>
+                  <button type="button" class="btn btn-sm" data-starter="What did we discuss in the last month?">What changed in the last month?</button>
+                  <button type="button" class="btn btn-sm" data-starter="What technical decisions came up in my chats?">Technical decisions in my chats</button>
                   <button type="button" class="btn btn-sm" data-starter="Son bir ayda neler değişti?">Son bir ayda neler değişti?</button>
                 </div>
               </div>
@@ -655,12 +449,8 @@
 
           <div class="composer-wrap">
             <div class="composer">
-              <textarea id="ask-input" rows="1" placeholder="Ask a question about your notes or projects…">${esc(a.draft)}</textarea>
+              <textarea id="ask-input" rows="1" placeholder="Ask a question about your notes or conversations…">${esc(a.draft)}</textarea>
               <div class="composer-bar">
-                <select class="select" id="ask-project">
-                  <option value="all">All projects</option>
-                  ${projects.map((p) => `<option value="${esc(p.id)}" ${p.id === a.project ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
-                </select>
                 <input type="text" class="input" id="ask-since" placeholder="From YYYY-MM-DD" value="${esc(a.since)}" style="width:128px">
                 <input type="text" class="input" id="ask-until" placeholder="To YYYY-MM-DD" value="${esc(a.until)}" style="width:128px">
                 <span class="spacer"></span>
@@ -713,7 +503,7 @@
     input.onkeydown = (e) => {
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submitAsk(); }
     };
-    for (const key of ["project", "since", "until"]) {
+    for (const key of ["since", "until"]) {
       const control = $(`#ask-${key}`);
       control.oninput = () => {
         a[key] = control.value;
@@ -758,16 +548,15 @@
     const thread = $("#ask-thread");
     if (thread) thread.scrollTop = opts.preserveScroll ? oldScroll : thread.scrollHeight;
     if (opts.focus !== false) input.focus();
-    else if (opts.preserveScroll && ["ask-input", "ask-since", "ask-until", "ask-project"].includes(focused.id)) {
+    else if (opts.preserveScroll && ["ask-input", "ask-since", "ask-until"].includes(focused?.id)) {
       const next = document.getElementById(focused.id);
       next.focus({ preventScroll: true });
-      if (focused.id !== "ask-project") next.setSelectionRange(focused.selectionStart, focused.selectionEnd);
+      next.setSelectionRange(focused.selectionStart, focused.selectionEnd);
     }
   }
 
   function openSource(source) {
     if (source.revision_id) openEvidenceModal(source.revision_id, source.quote || source.text);
-    else navigate("projects", { projectId: source.project_id, itemId: source.item_id });
   }
 
   function stopQuestion() {
@@ -827,7 +616,7 @@
     try {
       const res = await api("/api/ask", {
         method: "POST",
-        body: { question, project_id: a.project, since, until, history: a.history },
+        body: { question, since, until, history: a.history },
       });
       if (a.request !== request) return;
       const turn = askTurn(question, res);
@@ -853,6 +642,7 @@
       }
     }
   }
+
 
   /* ---- View 4: Conversations ---- */
   async function loadConversations() {
@@ -1034,440 +824,8 @@
     });
   }
 
-  /* ---- View 5: Review ---- */
-  function passagePanel(id, entries, index) {
-    const entry = entries[index] || entries[0];
-    if (!entry) return `<p class="muted">No source passage.</p>`;
-    return `
-      <div class="passage-controls">
-        <select class="select" aria-label="Choose passage" id="${id}-sel" ${entries.length < 2 ? "disabled" : ""}>
-          ${entries.map((e, i) => `<option value="${i}" ${e === entry ? "selected" : ""}>${esc([i + 1, e.written?.slice(0, 10), e.speaker, e.role].filter(Boolean).join(" · "))}</option>`).join("")}
-        </select>
-        <button type="button" class="link-btn" id="${id}-open">Open source</button>
-        <button type="button" class="link-btn" id="${id}-forget" title="Exclude the selection, or this whole passage, from AI">Forget passage</button>
-      </div>
-      <div class="prose" id="${id}-text">${esc(entry.quote)}</div>
-    `;
-  }
 
-  function wirePassage(id, entries, index, select, refresh) {
-    const entry = entries[index] || entries[0];
-    if (!entry) return;
-    $(`#${id}-sel`).onchange = (event) => {
-      const next = Number(event.target.value);
-      select(next);
-      const panel = $(`#${id}-text`).parentElement;
-      panel.innerHTML = passagePanel(id, entries, next);
-      wirePassage(id, entries, next, select, refresh);
-      $(`#${id}-sel`).focus();
-    };
-    $(`#${id}-open`).onclick = () => openEvidenceModal(entry.revision_id, entry.quote);
-    $(`#${id}-forget`).onclick = async () => {
-      const span = selectedSpan($(`#${id}-text`), entry.quote, entry.revision_id, true);
-      if (!span) return;
-      let offset = entry.start;
-      if (!Number.isInteger(offset)) {
-        const source = await api(`/api/evidence/${encodeURIComponent(entry.revision_id)}`);
-        const index = source.body.indexOf(entry.quote);
-        if (index < 0) return toast("Evidence changed. Reopen the source.", true);
-        offset = charCount(source.body.slice(0, index));
-      }
-      await excludePassage({ ...span, start: offset + span.start, end: offset + span.end }, refresh);
-    };
-  }
-
-  function reviewQueue(data, selectedId) {
-    const projects = new Map(data.projects.map(p => [p.id, p.name]));
-    const groups = new Map();
-    for (const p of data.proposals) {
-      const topic = p.target?.title || projects.get(p.defaults.project_id) || "Unfiled";
-      const label = `${topic} · ${p.defaults.kind}`;
-      if (!groups.has(label)) groups.set(label, []);
-      groups.get(label).push(p);
-    }
-    return [...groups].map(([label, group]) => {
-      const rows = group.sort((a, b) => a.title.localeCompare(b.title)).map(p => `
-        <button type="button" class="list-row list-row-col ${p.id === selectedId ? "selected" : ""}" data-prop="${esc(p.id)}">
-          <span class="row-title">${esc(p.title)}</span>
-          <span class="row-meta">${esc(group.length === 1 ? label : p.action)} · ${esc(p.incoming[0].speaker)}</span>
-        </button>`).join("");
-      if (group.length === 1) return rows;
-      return `<details ${group.some(p => p.id === selectedId) ? "open" : ""}>
-        <summary class="list-row" style="cursor:pointer"><span class="row-title">${esc(label)}</span>
-          <span class="pill">${group.length}</span></summary>${rows}</details>`;
-    }).join("");
-  }
-
-  async function renderReview() {
-    const r = state.review;
-    const optional = !!r.optional;
-    const data = await api(optional ? "/api/review?optional=1" : "/api/review");
-    if (state.view !== "review" || optional !== !!r.optional) return;
-    if (!data.organizing) r.optional = false;
-    const previousId = $("#rf-title")?.dataset.proposal;
-    const same = r.data?.proposals.find((p) => p.id === previousId);
-    const draft = same && $("#rf-title") ? ["title", "state", "kind", "project"].map((key) => [key, $(`#rf-${key}`).value]) : [];
-    const focused = document.activeElement;
-    r.data = data;
-    if (!data.proposals.some((p) => p.id === r.selectedId)) {
-      r.selectedId = data.proposals[0]?.id || null;
-      r.incomingIdx = 0;
-      r.existingIdx = 0;
-      r.openedAt = performance.now();
-    }
-    const prop = data.proposals.find((p) => p.id === r.selectedId) || null;
-    const stage = $("#stage");
-    stage.innerHTML = `
-      <div class="view">
-        <div class="view-header">
-          <div>
-            <h1 class="view-title">${data.proposals.length} ${data.proposals.length === 1 ? "suggestion" : "suggestions"}</h1>
-            <p class="view-subtitle">${r.optional ? "Optional assistant suggestions stay searchable in the original chats. No action needed."
-              : data.organizing ? "Clear memories are filed automatically. Review ambiguous claims or changes here. Undo automatic filing in Activity."
-              : "Confirm, edit, or dismiss proposed memories against their exact source passages."}</p>
-          </div>
-          <div class="header-actions">
-            ${data.organizing ? `<button type="button" class="btn" id="rev-switch">${r.optional ? "Needs review · " + data.pending : "Optional · " + data.optional}</button>` : ""}
-            <button type="button" class="btn" id="rev-trial">${ico("clock", 14)}<span>Local trial</span></button>
-            <button type="button" class="btn" id="rev-activity">Activity</button>
-          </div>
-        </div>
-        ${prop ? `
-          <div class="review-grid">
-            <section class="card">
-              <div class="pane-head"><h2 class="section-label">${r.optional ? "Optional" : "Needs review"}</h2></div>
-              <div class="list-scroll">${reviewQueue(data, r.selectedId)}</div>
-            </section>
-
-            <section class="card">
-              <div class="pane-head">
-                <h2 class="section-label">Source passage</h2>
-              </div>
-              <div class="pane-body">
-                <div>${passagePanel("rev-inc", prop.incoming, r.incomingIdx)}</div>
-                ${prop.target ? `
-                  <div style="margin-top:20px;padding-top:16px;border-top:1px solid var(--line)">
-                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-                      <span class="section-label">Existing item · ${esc(prop.target.state)}</span>
-                    </div>
-                    <div class="row-title" style="margin-bottom:6px">${esc(prop.target.title)}</div>
-                    <div>${passagePanel("rev-ex", prop.target.evidence, r.existingIdx)}</div>
-                  </div>
-                ` : prop.target_id ? `<p class="muted">The original target is unavailable.</p>` : ""}
-              </div>
-            </section>
-
-            <section class="card">
-              <div class="pane-head"><h2 class="section-label">Proposed item</h2></div>
-              <div class="pane-body">
-                <p class="row-meta" style="margin:0 0 14px;line-height:1.5">${esc(prop.provenance)}</p>
-                <div class="field-row">
-                  <label class="field-label" for="rf-title">Title</label>
-                  <input type="text" class="input" id="rf-title" data-proposal="${esc(prop.id)}" value="${esc(prop.defaults.title || "")}">
-                </div>
-                <div class="field-row">
-                  <label class="field-label" for="rf-kind">Kind</label>
-                  <select class="select" id="rf-kind">${data.kinds.map((k) => `<option value="${esc(k)}" ${k === prop.defaults.kind ? "selected" : ""}>${esc(k)}</option>`).join("")}</select>
-                </div>
-                <div class="field-row">
-                  <label class="field-label" for="rf-state">State</label>
-                  <select class="select" id="rf-state">${data.states.map((s) => `<option value="${esc(s)}" ${s === prop.defaults.state ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>
-                </div>
-                <div class="field-row">
-                  <label class="field-label" for="rf-project">Project</label>
-                  <select class="select" id="rf-project">
-                    <option value="">Unfiled</option>
-                    ${data.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === prop.defaults.project_id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
-                  </select>
-                </div>
-                <button type="button" class="btn btn-sm" id="rf-resolve" style="margin-top:4px">Choose target or action…</button>
-              </div>
-              <div class="pane-foot" style="flex-wrap:wrap">
-                <button type="button" class="btn btn-primary btn-sm" id="rf-accept" ${prop.review_only ? "disabled" : ""}>Accept</button>
-                <button type="button" class="btn btn-sm" id="rf-unfiled" ${prop.review_only ? "disabled" : ""}>Keep unfiled</button>
-                <button type="button" class="btn btn-ghost btn-sm" id="rf-dismiss">Dismiss</button>
-              </div>
-            </section>
-          </div>
-        ` : `
-          <section class="card" style="flex:1">
-            <div class="empty">
-              <p class="empty-title">You’re all caught up</p>
-              <p class="empty-desc">New suggestions appear here when Engram analyzes imported messages or notes.</p>
-            </div>
-          </section>
-        `}
-      </div>
-    `;
-    if ($("#rev-switch")) $("#rev-switch").onclick = () => {
-      r.optional = !r.optional;
-      r.selectedId = null;
-      renderReview();
-    };
-    $("#rev-trial").onclick = openTrialModal;
-    $("#rev-activity").onclick = openActivityModal;
-    stage.querySelectorAll("[data-prop]").forEach((btn) => {
-      btn.onclick = () => { r.selectedId = btn.dataset.prop; r.incomingIdx = 0; r.existingIdx = 0; r.openedAt = performance.now(); renderReview(); };
-    });
-    if (!prop) return;
-    wirePassage("rev-inc", prop.incoming, r.incomingIdx, (i) => { r.incomingIdx = i; }, renderReview);
-    if (prop.target) wirePassage("rev-ex", prop.target.evidence, r.existingIdx, (i) => { r.existingIdx = i; }, renderReview);
-    if (same?.id === prop.id && draft.length && JSON.stringify(same.defaults) === JSON.stringify(prop.defaults)) {
-      for (const [key, value] of draft) $(`#rf-${key}`).value = value;
-      if (focused.id.startsWith("rf-")) {
-        const input = document.getElementById(focused.id);
-        input.focus();
-        if (focused.id === "rf-title") input.setSelectionRange(focused.selectionStart, focused.selectionEnd);
-      }
-    }
-    if (focused.dataset.prop) $("[data-prop].selected")?.focus();
-
-    const collectEdits = () => {
-      const edits = {};
-      const cur = {
-        title: $("#rf-title").value,
-        kind: $("#rf-kind").value,
-        state: $("#rf-state").value,
-        project_id: $("#rf-project").value || null,
-      };
-      for (const k of Object.keys(cur)) if (cur[k] !== prop.defaults[k]) edits[k] = cur[k];
-      return edits;
-    };
-    const elapsed = () => Math.max(0, (performance.now() - r.openedAt) / 1000);
-    $("#rf-accept").onclick = async () => {
-      try { await api("/api/review/accept", { method: "POST", body: { proposal_id: prop.id, edits: collectEdits(), elapsed: elapsed() } }); toast("Accepted."); renderReview(); refreshChrome(); } catch (e) { toast(e.message, true); }
-    };
-    $("#rf-unfiled").onclick = async () => {
-      try { await api("/api/review/accept", { method: "POST", body: { proposal_id: prop.id, edits: { ...collectEdits(), project_id: null }, elapsed: elapsed() } }); toast("Saved as unfiled."); renderReview(); refreshChrome(); } catch (e) { toast(e.message, true); }
-    };
-    $("#rf-dismiss").onclick = async () => {
-      try { await api("/api/review/dismiss", { method: "POST", body: { proposal_id: prop.id, elapsed: elapsed() } }); toast("Dismissed."); renderReview(); refreshChrome(); } catch (e) { toast(e.message, true); }
-    };
-    $("#rf-resolve").onclick = () => openResolveModal(prop, data.items, collectEdits, elapsed);
-  }
-
-  /* ---- View 6: Projects ---- */
-  async function renderProjects(opts = {}) {
-    const pr = state.projects;
-    const data = await api("/api/projects");
-    if (state.view !== "projects") return;
-    const focused = document.activeElement;
-    pr.data = data;
-    if (opts.projectId !== undefined) pr.selectedPid = opts.projectId || "unfiled:";
-    if (opts.itemId) {
-      const target = data.all_items.find((item) => item.id === opts.itemId);
-      if (target) pr.selectedPid = target.project_id || "unfiled:";
-      else toast("This item is no longer available.", true);
-      pr.evidenceIdx = 0;
-    }
-    if (!data.projects.some((p) => p.id === pr.selectedPid)) pr.selectedPid = data.projects[0]?.id || "unfiled:";
-    const project = data.projects.find((p) => p.id === pr.selectedPid);
-    const items = data.items_by_project[pr.selectedPid] || [];
-    if (opts.itemId !== undefined) pr.selectedItemId = opts.itemId;
-    if (!items.some((i) => i.id === pr.selectedItemId)) { pr.selectedItemId = items[0]?.id || null; pr.evidenceIdx = 0; }
-    const item = items.find((i) => i.id === pr.selectedItemId) || null;
-
-    const stage = $("#stage");
-    stage.innerHTML = `
-      <div class="view">
-        <div class="view-header">
-          <div>
-            <h1 class="view-title">Projects</h1>
-            <p class="view-subtitle">Organize tasks, decisions, ideas, and linked evidence.</p>
-          </div>
-          <div class="header-actions">
-            <button type="button" class="btn" id="pr-watch">${ico("folder", 14)}<span>Track folders</span></button>
-            <button type="button" class="btn btn-primary" id="pr-new">${ico("plus", 14)}<span>New project</span></button>
-          </div>
-        </div>
-        <div class="master-detail">
-          <section class="card">
-            <div class="pane-head"><h2 class="section-label">Directory</h2></div>
-            <div class="list-scroll">
-              ${data.projects.map((p) => `
-                <button type="button" class="list-row ${p.id === pr.selectedPid ? "selected" : ""}" data-prid="${esc(p.id)}">
-                  <span class="row-title">${esc(p.name)}</span>
-                  ${p.status ? `<span class="pill">${esc(p.status)}</span>` : ""}
-                </button>
-              `).join("")}
-            </div>
-          </section>
-
-          <section class="card">
-            <div class="pane-head">
-              <div style="min-width:0">
-                <h3 style="margin:0;font-family:var(--font-display);font-size:18px;font-weight:600;letter-spacing:-0.02em">${esc(project.name)}</h3>
-                ${project.aliases.length ? `<div class="row-meta">Aliases: ${esc(project.aliases.join(", "))}</div>` : ""}
-              </div>
-              <div class="action-wrap">
-                ${!project.unfiled ? `
-                  <button type="button" class="btn btn-sm" id="pr-timeline">${ico("clock", 13)}<span>Timeline</span></button>
-                  <button type="button" class="btn btn-sm" id="pr-edit">Edit</button>
-                ` : ""}
-                <button type="button" class="btn btn-sm btn-primary" id="pr-add-item">${ico("plus", 13)}<span>Add item</span></button>
-              </div>
-            </div>
-            <div style="padding:12px 20px;border-bottom:1px solid var(--line);font-size:13px;color:var(--muted)">${esc(project.description || "No description.")}</div>
-            <div class="list-scroll" style="min-height:140px">
-              ${items.length ? items.map((it) => `
-                <button type="button" class="list-row ${it.id === pr.selectedItemId ? "selected" : ""}" data-itid="${esc(it.id)}">
-                  <span class="row-title">${esc(it.title)}</span>
-                  <div class="action-wrap" style="flex-shrink:0">
-                    ${it.speaker === "assistant" ? '<span class="pill">Assistant</span>' : ""}
-                    <span class="pill">${esc(it.kind)}</span>
-                    <span class="pill ${it.display_state === "Likely complete" ? "pill-accent" : ""}">${esc(it.display_state)}</span>
-                    ${it.review_links ? `<span class="pill pill-warn">Review links</span>` : ""}
-                  </div>
-                </button>
-              `).join("") : `<div class="empty" style="padding:28px"><p class="empty-desc">No items filed here yet.</p></div>`}
-            </div>
-            ${item ? `
-              <div class="project-evidence">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-                  <span class="section-label">Item evidence${item.evidence.length ? ` · ${item.evidence.length}` : ""}</span>
-                  <div class="action-wrap">
-                    <button type="button" class="btn btn-sm" id="it-edit">Edit</button>
-                    <button type="button" class="btn btn-sm" id="it-links">${item.review_links ? "Review links" : "Links"}</button>
-                    <button type="button" class="btn btn-sm" id="it-merge" ${data.all_items.length > 1 ? "" : "disabled"}>Merge</button>
-                    <button type="button" class="btn btn-sm btn-danger" id="it-forget" ${item.evidence.length ? "" : "disabled"}>Forget item</button>
-                  </div>
-                </div>
-                <div>${passagePanel("it-ev", item.evidence, pr.evidenceIdx)}</div>
-              </div>
-            ` : ""}
-          </section>
-        </div>
-      </div>
-    `;
-
-    $("#pr-watch").onclick = openWatchModal;
-    $("#pr-new").onclick = () => openProjectModal(null);
-    $("#pr-add-item").onclick = () => openItemModal({ projectId: project.unfiled ? null : project.id });
-    if ($("#pr-edit")) $("#pr-edit").onclick = () => openProjectModal(project);
-    if ($("#pr-timeline")) $("#pr-timeline").onclick = () => openTimelineModal(project.id);
-    stage.querySelectorAll("[data-prid]").forEach((btn) => {
-      btn.onclick = () => { pr.selectedPid = btn.dataset.prid; pr.selectedItemId = null; renderProjects(); };
-    });
-    stage.querySelectorAll("[data-itid]").forEach((btn) => {
-      btn.onclick = () => {
-        if (pr.selectedItemId === btn.dataset.itid) return;
-        pr.selectedItemId = btn.dataset.itid;
-        pr.evidenceIdx = 0;
-        renderProjects();
-      };
-      btn.ondblclick = () => { const it = items.find((x) => x.id === btn.dataset.itid); if (it) openItemModal({ item: it }); };
-    });
-    if (focused.dataset.prid) $("[data-prid].selected")?.focus();
-    if (focused.dataset.itid) $("[data-itid].selected")?.focus();
-    if (item) {
-      wirePassage("it-ev", item.evidence, pr.evidenceIdx, (i) => { pr.evidenceIdx = i; }, renderProjects);
-      $("#it-edit").onclick = () => openItemModal({ item });
-      $("#it-links").onclick = () => openLinksModal(item, data.all_items, data.relations);
-      $("#it-merge").onclick = () => openMergeModal(item, data.all_items);
-      $("#it-forget").onclick = async () => {
-        if (await confirmModal("Forget memory", `Forget "${item.title}" and exclude all its supporting passages from AI? Originals remain searchable. Backups and exports may retain the text.`, "Forget", true)) {
-          try { await api("/api/items/forget", { method: "POST", body: { item_id: item.id } }); toast("Memory forgotten."); renderProjects(); refreshChrome(); } catch (e) { toast(e.message, true); }
-        }
-      };
-    }
-  }
-
-  /* ---- View 7: Connections ---- */
-  async function renderConnections() {
-    const cn = state.connections;
-    const request = ++cn.request;
-    const data = await api("/api/connections");
-    if (request !== cn.request || state.view !== "connections") return;
-    cn.data = data;
-    const focused = document.activeElement;
-    const findings = cn.data.findings.filter((f) => cn.filter === "all" || f.kind === cn.filter);
-    if (!findings.some((f) => f.id === cn.selectedId)) cn.selectedId = findings[0]?.id || null;
-    const sel = findings.find((f) => f.id === cn.selectedId) || null;
-    const stage = $("#stage");
-    stage.innerHTML = `
-      <div class="view">
-        <div class="view-header">
-          <div>
-            <h1 class="view-title">Connections</h1>
-            <p class="view-subtitle">${esc(cn.data.message)}</p>
-          </div>
-          <div class="header-actions">
-            <button type="button" class="btn btn-primary" id="cn-scan" ${cn.data.scanning ? "disabled" : ""}>${ico("refresh", 14)}<span>${cn.data.scanning ? "Scanning…" : "Find connections"}</span></button>
-          </div>
-        </div>
-        <div class="filter-bar">
-          ${["all", "repeat", "conflict", "connection"].map((k) => `<button type="button" class="pill pill-btn ${cn.filter === k ? "active" : ""}" data-cf="${k}">${k === "all" ? "All types" : k[0].toUpperCase() + k.slice(1)}</button>`).join("")}
-        </div>
-        <div class="master-detail">
-          <section class="card">
-            <div class="list-scroll">
-              ${findings.length ? findings.map((f) => `
-                <button type="button" class="list-row list-row-col ${f.id === cn.selectedId ? "selected" : ""}" data-fid="${esc(f.id)}">
-                  <span class="pill">${esc(f.kind)}</span>
-                  <div class="row-snippet">${esc(f.preview)}</div>
-                </button>
-              `).join("") : `<div class="empty"><p class="empty-desc">${cn.data.scanned ? "No matching findings." : "Run Find connections to compare saved passages."}</p></div>`}
-            </div>
-          </section>
-          <section class="card" style="padding:18px 20px;gap:14px">
-            ${sel ? `
-              <p class="muted" style="margin:0;font-size:13px">${esc(sel.reason)}${sel.earlier.ambiguous || sel.later.ambiguous ? " Shared evidence belongs to multiple items. Review it in Projects." : ""}</p>
-              <div class="compare-grid">
-                <div class="card card-pad" style="background:var(--sidebar)">
-                  <span class="section-label" style="margin-bottom:8px">Earlier passage</span>
-                  <div class="row-title" style="margin-bottom:2px">${esc(sel.earlier.label)}</div>
-                  <div class="row-meta" style="margin-bottom:10px">${esc(sel.earlier.written)} · ${esc(sel.earlier.project)}</div>
-                  <div class="prose" style="font-size:13px;flex:1;overflow-y:auto">${esc(sel.earlier.text)}</div>
-                  <div style="margin-top:10px"><button type="button" class="link-btn" id="cn-open-e">Open source</button></div>
-                </div>
-                <div class="card card-pad" style="background:var(--sidebar)">
-                  <span class="section-label" style="margin-bottom:8px">Later passage</span>
-                  <div class="row-title" style="margin-bottom:2px">${esc(sel.later.label)}</div>
-                  <div class="row-meta" style="margin-bottom:10px">${esc(sel.later.written)} · ${esc(sel.later.project)}</div>
-                  <div class="prose" style="font-size:13px;flex:1;overflow-y:auto">${esc(sel.later.text)}</div>
-                  <div style="margin-top:10px"><button type="button" class="link-btn" id="cn-open-l">Open source</button></div>
-                </div>
-              </div>
-              <div style="display:flex;justify-content:space-between">
-                <button type="button" class="btn" id="cn-dismiss">Dismiss</button>
-                <button type="button" class="btn btn-primary" id="cn-combine" ${sel.can_combine ? "" : "disabled"}>Combine repeat</button>
-              </div>
-            ` : `<div class="empty"><p class="empty-desc">Select a finding to compare its passages side by side.</p></div>`}
-          </section>
-        </div>
-      </div>
-    `;
-    if (focused.dataset.fid) $("[data-fid].selected")?.focus();
-    $("#cn-scan").onclick = async (event) => {
-      const button = event.currentTarget;
-      button.disabled = true;
-      try {
-        await api("/api/connections/scan", { method: "POST" });
-        if (state.view === "connections") renderConnections();
-      } finally { button.disabled = false; }
-    };
-    stage.querySelectorAll("[data-cf]").forEach((b) => { b.onclick = () => { cn.filter = b.dataset.cf; renderConnections(); }; });
-    stage.querySelectorAll("[data-fid]").forEach((b) => { b.onclick = () => { cn.selectedId = b.dataset.fid; renderConnections(); }; });
-    if (sel) {
-      $("#cn-open-e").onclick = () => sel.earlier.revision_id ? openEvidenceModal(sel.earlier.revision_id, sel.earlier.text) : navigate("projects", { projectId: sel.earlier.project_id, itemId: sel.earlier.item_id });
-      $("#cn-open-l").onclick = () => sel.later.revision_id ? openEvidenceModal(sel.later.revision_id, sel.later.text) : navigate("projects", { projectId: sel.later.project_id, itemId: sel.later.item_id });
-      $("#cn-dismiss").onclick = async () => {
-        try { await api("/api/connections/dismiss", { method: "POST", body: { finding_id: sel.id } }); renderConnections(); } catch (e) { toast(e.message, true); }
-      };
-      $("#cn-combine").onclick = async () => {
-        const message = sel.earlier.item_id && sel.later.item_id
-          ? "Merge the items and keep the earlier item's fields and both sets of evidence?"
-          : sel.earlier.item_id || sel.later.item_id
-            ? `Add the new passage as evidence to “${sel.earlier.item_title || sel.later.item_title}” and keep its fields?`
-            : "Create an unfiled suggestion with both passages as evidence?";
-        if (await confirmModal("Combine repeat", message, "Combine")) {
-          try { const r = await api("/api/connections/combine", { method: "POST", body: { finding_id: sel.id } }); toast("Combined."); navigate("projects", { itemId: r.item_id }); } catch (e) { toast(e.message, true); }
-        }
-      };
-    }
-  }
-
-  /* ---- View 8: Status ---- */
+  /* ---- View 4: Status ---- */
   async function confirmPath(endpoint, title, message, action, danger = false) {
     const choice = await api(endpoint, { method: "POST", body: { preview: true } });
     if (choice.cancelled || state.view !== "status" || modalOpen()) return;
@@ -1494,7 +852,7 @@
           </div>
           <div class="header-actions">
             <button type="button" class="btn" id="st-pause">${data.paused ? "Resume capture" : "Pause capture"}</button>
-            <button type="button" class="btn btn-primary" id="st-rescan" ${data.paused || data.capture_state === "Scanning…" || (!data.roots.length && !data.project_root) ? "disabled" : ""}>Rescan now</button>
+            <button type="button" class="btn btn-primary" id="st-rescan" ${data.paused || data.capture_state === "Scanning…" || (!data.roots.length) ? "disabled" : ""}>Rescan now</button>
           </div>
         </div>
 
@@ -1533,8 +891,6 @@
             <div class="kv-list">
               <div class="kv-row"><span class="kv-key">Capture</span><span class="kv-val">${esc(data.capture_state)} · ${data.pending_files} pending</span></div>
               <div class="kv-row"><span class="kv-key">Last scan</span><span class="kv-val">${esc(data.last_scan)}</span></div>
-              <div class="kv-row"><span class="kv-key">Project tracking</span><span class="kv-val">${esc(data.project_check)}</span></div>
-              ${data.watch_status ? `<div class="kv-row"><span class="kv-key">Project scan</span><span class="kv-val">${esc(data.watch_status)}</span></div>` : ""}
               <div class="kv-row"><span class="kv-key">Phone inbox</span><span class="kv-val">${esc(data.inbox_captured)}</span></div>
               <div class="kv-row"><span class="kv-key">Last backup</span><span class="kv-val">${esc(data.last_backup)}</span></div>
               <div class="kv-row"><span class="kv-key">Sensitive warnings</span><span class="kv-val">${data.warnings}</span></div>
@@ -1544,31 +900,22 @@
               <h3 class="section-label" style="margin-bottom:6px">Last scan problems</h3>
               <div class="mono muted" style="font-size:11.5px;padding:10px 12px;border-radius:8px;background:var(--sidebar);border:1px solid var(--line);white-space:pre-wrap;min-height:48px">${esc(data.problems.join("\n") || "No problems reported.")}</div>
             </div>
-          </section>
-        </div>
 
         <div class="status-grid">
           <section class="card card-pad" style="gap:12px">
-            <h2 class="section-label">Local AI &amp; background analysis</h2>
+            <h2 class="section-label">Local AI &amp; embeddings</h2>
             <div class="kv-list">
               <div class="kv-row"><span class="kv-key">Embeddings</span><span class="kv-val">${esc(data.ai_status)}</span></div>
               ${Number.isFinite(data.index_progress) ? `<progress value="${data.index_progress}" max="100" aria-label="Indexing progress"></progress>` : ""}
-              <div class="kv-row"><span class="kv-key">Analysis</span><span class="kv-val">${esc(data.generation_status)}</span></div>
+              <div class="kv-row"><span class="kv-key">Background</span><span class="kv-val">${esc(data.generation_status)}</span></div>
               ${data.context_progress ? `<div class="kv-row"><span class="kv-key">Conversation context</span><span class="kv-val">${data.context_progress.complete}/${data.context_progress.total} processed · ${data.context_progress.failed} failed${data.context_progress.scanning ? " · Discovering turns" : ""}</span></div>` : ""}
-              <div class="kv-row"><span class="kv-key">Background analysis</span><span class="kv-val">${data.ai_waiting} pending · ${data.ai_failed} failed</span></div>
-              <div class="kv-row"><span class="kv-key">Auto-organize</span><span class="kv-val">${state.meta.organizing ? "On" : "Off"} · ${state.meta.review_count} need review</span></div>
-              ${data.rescan ? `<div class="kv-row"><span class="kv-key">Historical pass</span><span class="kv-val">${esc(data.rescan.state)} · ${data.rescan.complete}/${data.rescan.total}</span></div>` : ""}
               ${data.privacy_pause ? `<div class="kv-row"><span class="kv-key">Privacy notice</span><span class="kv-val" style="color:var(--warn)">${esc(data.privacy_pause)}</span></div>` : ""}
             </div>
+            <label class="check-row"><input type="checkbox" id="st-filter-one-offs" ${data.filter_one_offs ? "checked" : ""}><span>Hide one-off trivial chats as History only (${data.history_messages} hidden)</span></label>
             <div class="action-wrap">
               <button type="button" class="btn btn-sm" id="st-ai-toggle">${data.privacy_pause ? "Review privacy & resume" : data.background_ai_paused ? "Resume background AI" : "Pause background AI"}</button>
-              <button type="button" class="btn btn-sm" id="st-retry-ai" ${data.ai_failed || data.ai_waiting ? "" : "disabled"}>Retry analysis</button>
               <button type="button" class="btn btn-sm" id="st-reindex">Retry indexing</button>
-              <button type="button" class="btn btn-sm" id="st-history" ${data.privacy_pause || (data.rescan && ["active", "paused"].includes(data.rescan.state)) ? "disabled" : ""}>Analyze older sources…</button>
-              ${data.rescan && ["active", "paused"].includes(data.rescan.state) ? `
-                <button type="button" class="btn btn-sm" id="st-hist-toggle">${data.rescan.state === "paused" ? "Resume pass" : "Pause pass"}</button>
-                <button type="button" class="btn btn-sm btn-danger" id="st-hist-cancel">Cancel pass</button>
-              ` : ""}
+              <button type="button" class="btn btn-sm" id="st-retry-ai" ${data.ai_failed ? "" : "disabled"}>Context failures</button>
             </div>
           </section>
 
@@ -1578,19 +925,15 @@
             ${data.model_warning ? `<span class="pill pill-warn">${esc(data.model_warning)}</span>` : ""}
             <div class="action-wrap" style="margin-top:auto">
               <button type="button" class="btn btn-sm" id="st-model">Model settings…</button>
-              <button type="button" class="btn btn-sm" id="st-automation">Automation…</button>
             </div>
           </section>
         </div>
 
         <section class="card card-pad" style="gap:12px;margin-bottom:8px">
-          <h2 class="section-label">Library maintenance</h2>
+          <h2 class="section-label">Library backups</h2>
           <div class="action-wrap">
             <button type="button" class="btn btn-sm" id="st-backup">Back up…</button>
             <button type="button" class="btn btn-sm" id="st-restore" ${data.capture_state === "Scanning…" || state.meta.importing ? "disabled" : ""}>Restore…</button>
-            <button type="button" class="btn btn-sm" id="st-rebuild">Rebuild views</button>
-            <button type="button" class="btn btn-sm" id="st-export">Export…</button>
-            <button type="button" class="btn btn-sm" id="st-idx-proj">Index projects…</button>
           </div>
           <p class="muted" style="margin:0;font-size:12px">Files must be UTF-8 and available offline. Engram’s database and backups contain private text — store them on encrypted disk.</p>
         </section>
@@ -1630,6 +973,10 @@
     $("#st-startup").onchange = async (e) => {
       try { await api("/api/status/startup", { method: "POST", body: { enabled: e.target.checked } }); } catch (err) { toast(err.message, true); e.target.checked = !e.target.checked; }
     };
+    $("#st-filter-one-offs").onchange = async (e) => {
+      try { await api("/api/status/filter_one_offs", { method: "POST" }); renderStatus(); refreshChrome(); }
+      catch (err) { toast(err.message, true); e.target.checked = !e.target.checked; }
+    };
     $("#st-ai-toggle").onclick = async () => {
       if (data.privacy_pause && !(await confirmModal("Review privacy settings", `${data.privacy_pause}\n\nReview exclusions before resuming AI.`, "Resume AI"))) return;
       await api("/api/status/ai/toggle", { method: "POST" });
@@ -1637,15 +984,7 @@
     };
     $("#st-retry-ai").onclick = openFailuresModal;
     $("#st-reindex").onclick = async () => { await api("/api/status/reindex", { method: "POST" }); toast("Embeddings queued."); refreshChrome(); };
-    $("#st-history").onclick = () => openHistoryModal(data.projects);
-    if ($("#st-hist-toggle")) $("#st-hist-toggle").onclick = async () => { await api("/api/status/history/toggle", { method: "POST" }); renderStatus(); };
-    if ($("#st-hist-cancel")) $("#st-hist-cancel").onclick = async () => {
-      if (await confirmModal("Cancel historical pass", "Stop processing remaining older records?", "Cancel pass", true)) {
-        await api("/api/status/history/cancel", { method: "POST" }); renderStatus();
-      }
-    };
     $("#st-model").onclick = openModelModal;
-    $("#st-automation").onclick = openAutomationModal;
     $("#st-backup").onclick = async () => {
       try { const r = await api("/api/status/backup", { method: "POST" }); if (!r.cancelled) toast(`Backup saved.`); renderStatus(); } catch (e) { toast(e.message, true); }
     };
@@ -1654,25 +993,16 @@
         "Replace your current library with this backup? Engram saves a pre-restore copy and pauses capture until you approve folders again.", "Restore", true);
       if (result) { toast(result.notice); $("#stage").replaceChildren(); renderStatus(); refreshChrome(); }
     };
-    $("#st-rebuild").onclick = () => rebuildViews();
-    $("#st-export").onclick = async () => {
-      try { const r = await api("/api/status/export", { method: "POST" }); if (!r.cancelled) toast(`Exported to ${r.path}`); } catch (e) { toast(e.message, true); }
-    };
-    $("#st-idx-proj").onclick = async () => {
-      const result = await confirmPath("/api/status/index_projects", "Index projects",
-        "Add one project per subfolder and save each top-level README? This runs once and skips source code.", "Index projects");
-      if (result) { toast(result.notice); refreshChrome(); }
-    };
   }
 
   /* ---- Modals ---- */
   function openShortcutsModal() {
     const keys = [
       ...(state.meta.tray_available ? [["Ctrl + Alt + Space", "Show Search from Windows"], ["Esc", "Hide in the system tray when no dialog is open"]] : []),
-      ["Ctrl + L", "Search your library"],
       ["Ctrl + K", "Ask Engram"],
+      ["Ctrl + L", "Search your library"],
       ["Ctrl + I", "Import AI conversations"],
-      ["Ctrl + 1 … 8", "Jump to a view by position"],
+      ["Ctrl + 1 … 4", "Jump to Ask, Search, Conversations, or Status"],
       ["Ctrl + Tab", "Cycle views. Add Shift to go back."],
       ["Ctrl + F", "Filter Conversations or focus Search"],
       ["↓ / Enter", "Move from the search box to results"],
@@ -1742,401 +1072,6 @@
     } catch (e) { toast(e.message, true); }
   }
 
-  async function openTimelineModal(pid) {
-    const data = await api(`/api/projects/${encodeURIComponent(pid)}/timeline`);
-    let mode = "entries";
-    const renderBody = (card) => {
-      const rows = data[mode] || [];
-      const preview = $("#tl-preview", card);
-      const open = $("#tl-open", card);
-      preview.textContent = "";
-      open.disabled = true;
-      $("#tl-list", card).innerHTML = rows.length ? rows.map((entry, i) => `
-        <button type="button" class="list-row" data-tli="${i}">
-          <span class="row-title">${esc(entry.label)}${entry.text && entry.text !== entry.label ? ` · ${esc(entry.text)}` : ""}</span>
-          <span class="row-meta">${esc((entry.written || "").slice(0, 10) || "Undated")}</span>
-        </button>
-      `).join("") : `<div class="empty"><p class="empty-desc">No items found.</p></div>`;
-      const buttons = card.querySelectorAll("[data-tli]");
-      buttons.forEach((btn) => {
-        btn.onclick = () => {
-          const entry = rows[Number(btn.dataset.tli)];
-          buttons.forEach((row) => row.classList.toggle("selected", row === btn));
-          preview.textContent = entry.text || entry.label;
-          preview.scrollTop = 0;
-          open.disabled = !(entry.revision_id || entry.item_id);
-          open.onclick = () => {
-            closeModal();
-            const fallback = entry.item_id ? () => navigate("projects", { projectId: pid, itemId: entry.item_id }) : null;
-            if (entry.revision_id) openEvidenceModal(entry.revision_id, entry.quote || entry.text, fallback);
-            else fallback?.();
-          };
-        };
-        btn.ondblclick = () => open.click();
-        btn.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); btn.click(); open.click(); } };
-      });
-      buttons[0]?.click();
-    };
-    openModal({
-      title: `${data.name} · Timeline`,
-      wide: true,
-      bodyHtml: `
-        <p class="muted" style="margin:0 0 14px;line-height:1.6">${esc(data.summary)}</p>
-        <div style="display:flex;gap:6px;margin-bottom:10px">
-          <button type="button" class="pill pill-btn active" id="tl-recent">Recent activity</button>
-          <button type="button" class="pill pill-btn" id="tl-stale">Forgotten work</button>
-        </div>
-        <div id="tl-list" style="border:1px solid var(--line);border-radius:10px;max-height:240px;overflow-y:auto"></div>
-        <div class="prose compact-proof" style="margin-top:12px" id="tl-preview"></div>
-      `,
-      footHtml: `<button type="button" class="btn" id="tl-close">Close</button><button type="button" class="btn btn-primary" id="tl-open">Open source</button>`,
-      onMount: (c) => {
-        renderBody(c);
-        $("#tl-recent", c).onclick = () => { mode = "entries"; $("#tl-recent", c).classList.add("active"); $("#tl-stale", c).classList.remove("active"); renderBody(c); };
-        $("#tl-stale", c).onclick = () => { mode = "stale"; $("#tl-stale", c).classList.add("active"); $("#tl-recent", c).classList.remove("active"); renderBody(c); };
-        $("#tl-close", c).onclick = closeModal;
-      },
-    });
-  }
-
-  function proofDetails(quotes) {
-    if (!quotes.length) return "";
-    return `<details class="item-proof"><summary class="row-meta">Supporting passages (${quotes.length})</summary>
-      ${quotes.map((text) => `<div class="prose compact-proof">${esc(text)}</div>`).join("")}</details>`;
-  }
-
-  async function openActivityModal() {
-    const data = await api("/api/activity");
-    openModal({
-      title: "Activity & undo history",
-      wide: true,
-      bodyHtml: data.entries.length ? data.entries.map((e) => `
-        <div class="list-row" style="align-items:flex-start;padding:12px 4px">
-          <div style="min-width:0;flex:1">
-            <div class="row-title">${esc(e.action)} <span class="row-meta">· ${esc(e.actor)} · ${esc(e.at)}</span></div>
-            <div class="muted" style="font-size:12.5px;margin-top:2px">${esc(e.summary)}</div>
-            ${e.changes.map((ch) => `<div class="row-meta mono" style="margin-top:3px">${esc(ch.field)}: ${esc(ch.old)} → ${esc(ch.new)}</div>`).join("")}
-            ${proofDetails(e.evidence.map((p) => [p.written?.slice(0, 10), p.role, p.quote].filter(Boolean).join(" · ")))}
-          </div>
-          <div class="action-wrap">
-            ${e.status ? `<span class="pill">${esc(e.status)}</span>` : ""}
-            ${e.active ? `<button type="button" class="btn btn-sm" data-undo="${e.seq}">Undo</button>` : ""}
-          </div>
-        </div>
-      `).join("") : `<div class="empty"><p class="empty-desc">No activity recorded yet.</p></div>`,
-      footHtml: `<button type="button" class="btn btn-primary" id="ac-close">Close</button>`,
-      onMount: (c) => {
-        $("#ac-close", c).onclick = closeModal;
-        c.querySelectorAll("[data-undo]").forEach((btn) => {
-          btn.onclick = async () => {
-            const seq = Number(btn.dataset.undo);
-            try {
-              const prev = await api("/api/activity/undo_preview", { method: "POST", body: { seq } });
-              if (prev.dependent.length) {
-                if (prev.is_automation) {
-                  openModal({
-                    title: "Review dependent changes first",
-                    bodyHtml: `<p>Undo these later changes before undoing this automatic change.</p>
-                      <ul>${prev.summaries.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>`,
-                    footHtml: '<button type="button" class="btn" id="ac-back">Back to activity</button>',
-                    onMount: (card) => { $("#ac-back", card).onclick = openActivityModal; },
-                  });
-                  return;
-                }
-                const ok = await confirmModal("Undo dependent changes", `Also undo:\n${prev.summaries.join("\n")}`, "Undo all", true);
-                if (!ok) return;
-              }
-              await api("/api/activity/undo", { method: "POST", body: { seq, cascade: prev.dependent.length > 0 } });
-              toast("Change undone.");
-              openActivityModal();
-              if (state.view === "review") renderReview();
-              refreshChrome();
-            } catch (err) { toast(err.message, true); }
-          };
-        });
-      },
-    });
-  }
-
-  async function openTrialModal() {
-    const data = await api("/api/trial");
-    if (!data.started) {
-      if (await confirmModal("Start a local seven-day trial?", "Track time spent reviewing suggestions locally. Only dates and elapsed seconds are stored; no data leaves your computer.", "Start trial")) {
-        await api("/api/trial/start", { method: "POST" });
-        state.review.openedAt = performance.now();
-        toast("Local trial started.");
-      }
-      return;
-    }
-    const r = data.summary;
-    const delay = r.queue.capture_to_classification_seconds;
-    const samples = r.skipped_audit.samples || [];
-    openModal({
-      title: "Local seven-day trial",
-      bodyHtml: `
-        <div class="kv-list">
-          <div class="kv-row"><span class="kv-key">Window</span><span class="kv-val">${esc(r.since.slice(0, 10))} – ${esc(r.until.slice(0, 10))}</span></div>
-          <div class="kv-row"><span class="kv-key">Captures</span><span class="kv-val">${r.exposure.captures} · ${r.exposure.sources} sources</span></div>
-          <div class="kv-row"><span class="kv-key">Analyzed</span><span class="kv-val">${r.exposure.classified_inputs}/${r.exposure.eligible_inputs} eligible</span></div>
-          <div class="kv-row"><span class="kv-key">Median delay</span><span class="kv-val">${delay.count ? delay.median + " s" : "—"}</span></div>
-          <div class="kv-row"><span class="kv-key">Proposals</span><span class="kv-val">${r.review.proposals_queued} · ${r.review.accepted} accepted · ${r.review.rejected} dismissed</span></div>
-          <div class="kv-row"><span class="kv-key">Review changes</span><span class="kv-val">${r.review.accepted_with_edits} edited · ${r.review.changes_undone} undone</span></div>
-          <div class="kv-row"><span class="kv-key">Median review time</span><span class="kv-val">${r.review.seconds.median ?? "—"} s</span></div>
-          <div class="kv-row"><span class="kv-key">No suggestions</span><span class="kv-val">${r.skipped_audit.eligible_completed_without_proposals} eligible inputs</span></div>
-          <div class="kv-row"><span class="kv-key">Trial</span><span class="kv-val">${r.seven_days_observed ? "Seven days observed" : "In progress"}</span></div>
-          ${samples.length ? `<select id="tr-sample" class="select" aria-label="Inspect a sample of skipped inputs">${samples.map((sample, i) => `<option value="${i}">${esc(sample.revision_id)}</option>`).join("")}</select>` : ""}
-        </div>
-      `,
-      footHtml: `${samples.length ? '<button type="button" class="btn" id="tr-open">Open sampled source</button>' : ""}<button type="button" class="btn btn-primary" id="tr-close">Close</button>`,
-      onMount: (c) => {
-        $("#tr-close", c).onclick = closeModal;
-        if (samples.length) $("#tr-open", c).onclick = () => openSource(samples[Number($("#tr-sample", c).value)]);
-      },
-    });
-  }
-
-  function openResolveModal(prop, items, collectEdits, elapsed) {
-    let selectedId = items.some((it) => it.id === prop.target_id) ? prop.target_id : null;
-    openModal({
-      title: "Choose target or action",
-      wide: true,
-      bodyHtml: `
-        <p class="muted" style="margin:0 0 12px">Select an existing item to update or attach evidence, or create separately.</p>
-        <div style="border:1px solid var(--line);border-radius:10px;max-height:300px;overflow-y:auto" id="rs-list">
-          ${items.map((it) => `
-            <button type="button" class="list-row ${it.id === selectedId ? "selected" : ""}" data-rsid="${esc(it.id)}">
-              <span class="row-title">${esc(it.title)}</span>
-              <span class="row-meta">${esc(it.project)} · ${esc(it.state)} · ${esc(it.date || "Undated")}</span>
-            </button>
-          `).join("")}
-        </div>
-      `,
-      footHtml: `
-        <button type="button" class="btn" id="rs-attach">Attach evidence</button>
-        <button type="button" class="btn" id="rs-update">Update selected</button>
-        <button type="button" class="btn btn-primary" id="rs-create">Create separately</button>
-      `,
-      onMount: (c) => {
-        c.querySelectorAll("[data-rsid]").forEach((btn) => {
-          btn.onclick = () => {
-            selectedId = btn.dataset.rsid;
-            c.querySelectorAll("[data-rsid]").forEach((x) => x.classList.toggle("selected", x === btn));
-          };
-        });
-        const go = async (op) => {
-          if (op !== "create" && !selectedId) return toast("Choose the item to change.", true);
-          try {
-            await api("/api/review/accept", {
-              method: "POST",
-              body: { proposal_id: prop.id, operation: op, target_id: op === "create" ? null : selectedId, edits: op === "attach" ? {} : collectEdits(), elapsed: elapsed() },
-            });
-            closeModal(); toast("Saved."); renderReview(); refreshChrome();
-          } catch (e) { toast(e.message, true); }
-        };
-        $("#rs-attach", c).onclick = () => go("attach");
-        $("#rs-update", c).onclick = () => go("update");
-        $("#rs-create", c).onclick = () => go("create");
-      },
-    });
-  }
-
-  function openProjectModal(project) {
-    openModal({
-      title: project ? "Edit project" : "New project",
-      bodyHtml: `
-        <div class="field-row"><label class="field-label">Name</label><input class="input" id="pm-name" value="${esc(project?.name || "")}"></div>
-        <div class="field-row"><label class="field-label">Description</label><textarea class="textarea" id="pm-desc" rows="3">${esc(project?.description || "")}</textarea></div>
-        <div class="field-row"><label class="field-label">Aliases (comma separated)</label><input class="input" id="pm-alias" value="${esc((project?.aliases || []).join(", "))}"></div>
-        <div class="field-row"><label class="field-label">Status</label>
-          <select class="select" id="pm-status">${["active", "paused", "archived"].map((s) => `<option value="${s}" ${s === (project?.status || "active") ? "selected" : ""}>${s}</option>`).join("")}</select>
-        </div>
-      `,
-      footHtml: `<button type="button" class="btn" id="pm-cancel">Cancel</button><button type="button" class="btn btn-primary" id="pm-save">Save project</button>`,
-      onMount: (c) => {
-        $("#pm-cancel", c).onclick = closeModal;
-        $("#pm-save", c).onclick = async () => {
-          try {
-            const res = await api("/api/projects/save", {
-              method: "POST",
-              body: { project_id: project?.id || null, name: $("#pm-name", c).value, description: $("#pm-desc", c).value, aliases: $("#pm-alias", c).value, status: $("#pm-status", c).value },
-            });
-            closeModal(); toast("Project saved."); navigate("projects", { projectId: res.id });
-          } catch (e) { toast(e.message, true); }
-        };
-        $("#pm-name", c).focus();
-      },
-    });
-  }
-
-  async function openItemModal({ item = null, row = null, projectId = null } = {}) {
-    const pdata = state.view === "projects" && state.projects.data || await api("/api/projects");
-    const projects = pdata.projects.filter((p) => !p.unfiled);
-    const quote = row ? (row.passage || row.body) : null;
-    const initTitle = item ? item.title : (quote ? quote.replace(/\s+/g, " ").slice(0, 120) : "");
-    const initPid = item ? (item.project_id || "") : (projectId || "");
-    openModal({
-      title: item ? "Edit item" : "Add item",
-      bodyHtml: `
-        <div class="field-row"><label class="field-label">Title</label><input class="input" id="im-title" value="${esc(initTitle)}"></div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-          <div class="field-row"><label class="field-label">Kind</label><select class="select" id="im-kind">${pdata.kinds.map((k) => `<option value="${esc(k)}" ${k === (item?.kind || "note") ? "selected" : ""}>${esc(k)}</option>`).join("")}</select></div>
-          <div class="field-row"><label class="field-label">State</label><select class="select" id="im-state">${pdata.states.map((s) => `<option value="${esc(s)}" ${s === (item?.state || "mentioned") ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></div>
-        </div>
-        <div class="field-row"><label class="field-label">Project</label><select class="select" id="im-proj"><option value="">Unfiled</option>${projects.map((p) => `<option value="${esc(p.id)}" ${p.id === initPid ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>
-        <div class="field-row"><label class="field-label">Tags (comma separated)</label><input class="input" id="im-tags" value="${esc((item?.tags || []).join(", "))}"></div>
-        ${quote ? `<div class="field-row"><label class="field-label">Source passage</label><div class="prose" style="font-size:12.5px;padding:10px 12px;border-radius:8px;background:var(--sidebar);border:1px solid var(--line);max-height:120px;overflow-y:auto">${esc(quote)}</div></div>` : ""}
-      `,
-      footHtml: `<button type="button" class="btn" id="im-cancel">Cancel</button><button type="button" class="btn btn-primary" id="im-save">Save item</button>`,
-      onMount: (c) => {
-        $("#im-cancel", c).onclick = closeModal;
-        $("#im-save", c).onclick = async () => {
-          try {
-            const pid = $("#im-proj", c).value || null;
-            const res = await api("/api/items/save", {
-              method: "POST",
-              body: { item_id: item?.id || null, title: $("#im-title", c).value, kind: $("#im-kind", c).value, state: $("#im-state", c).value, project_id: pid, tags: $("#im-tags", c).value, revision_id: row?.id || null, quote },
-            });
-            closeModal(); toast("Item saved."); navigate("projects", { projectId: pid || "unfiled:", itemId: res.id });
-          } catch (e) { toast(e.message, true); }
-        };
-        $("#im-title", c).focus();
-      },
-    });
-  }
-
-  function openMergeModal(keep, allItems) {
-    const others = allItems.filter((i) => i.id !== keep.id);
-    let selId = others[0]?.id || null;
-    openModal({
-      title: "Merge items",
-      wide: true,
-      bodyHtml: `
-        <p class="muted" style="margin:0 0 12px">Keep <strong>${esc(keep.title)}</strong> and merge evidence from the selected item.</p>
-        <div style="border:1px solid var(--line);border-radius:10px;max-height:260px;overflow-y:auto">
-          ${others.map((o) => `<button type="button" class="list-row ${o.id === selId ? "selected" : ""}" data-mg="${esc(o.id)}"><span class="row-title">${esc(o.title)}</span><span class="row-meta">${esc(o.kind)} · ${esc(o.project_name)}</span></button>`).join("")}
-        </div>
-      `,
-      footHtml: `<button type="button" class="btn" id="mg-cancel">Cancel</button><button type="button" class="btn btn-primary" id="mg-ok" ${selId ? "" : "disabled"}>Merge</button>`,
-      onMount: (c) => {
-        c.querySelectorAll("[data-mg]").forEach((b) => { b.onclick = () => { selId = b.dataset.mg; c.querySelectorAll("[data-mg]").forEach((x) => x.classList.toggle("selected", x === b)); }; });
-        $("#mg-cancel", c).onclick = closeModal;
-        $("#mg-ok", c).onclick = async () => {
-          try { await api("/api/items/merge", { method: "POST", body: { keep_id: keep.id, other_id: selId } }); closeModal(); toast("Items merged."); renderProjects(); } catch (e) { toast(e.message, true); }
-        };
-      },
-    });
-  }
-
-  function openLinksModal(item, allItems, relations) {
-    const others = allItems.filter((o) => o.id !== item.id && o.safe);
-    openModal({
-      title: `Links · ${item.title}`,
-      wide: true,
-      bodyHtml: `
-        <div style="border:1px solid var(--line);border-radius:10px;margin-bottom:16px">
-          ${item.links.length ? item.links.map((l) => `
-            <div class="list-row">
-              <div style="min-width:0"><div class="row-title">${esc(l.source_title)} <span class="pill" style="margin:0 4px">${esc(l.relation)}</span> ${esc(l.target_title)}</div>${proofDetails(l.evidence)}</div>
-              <button type="button" class="btn btn-sm btn-danger" data-unlk="${esc(l.id)}">Remove</button>
-            </div>
-          `).join("") : `<div style="padding:18px" class="muted">No links yet.</div>`}
-        </div>
-        <h3 class="section-label" style="margin-bottom:8px">Add link</h3>
-        <div style="display:grid;grid-template-columns:140px 1fr auto;gap:8px;align-items:center">
-          <select class="select" id="lk-rel">${relations.map((r) => `<option value="${r}">${r}</option>`).join("")}</select>
-          <select class="select" id="lk-target">${others.map((o) => `<option value="${esc(o.id)}">${esc(o.title)} (${esc(o.project_name)})</option>`).join("")}</select>
-          <button type="button" class="btn btn-primary" id="lk-add" ${others.length ? "" : "disabled"}>Add</button>
-        </div>
-      `,
-      footHtml: `<button type="button" class="btn" id="lk-close">Close</button>`,
-      onMount: (c) => {
-        $("#lk-close", c).onclick = closeModal;
-        c.querySelectorAll("[data-unlk]").forEach((b) => {
-          b.onclick = async () => { await api("/api/links/remove", { method: "POST", body: { link_id: b.dataset.unlk } }); closeModal(); toast("Link removed."); renderProjects(); };
-        });
-        $("#lk-add", c).onclick = async () => {
-          try { await api("/api/links/add", { method: "POST", body: { source_id: item.id, target_id: $("#lk-target", c).value, relation: $("#lk-rel", c).value } }); closeModal(); toast("Link saved."); renderProjects(); } catch (e) { toast(e.message, true); }
-        };
-      },
-    });
-  }
-
-  async function openWatchModal() {
-    const s = await api("/api/status");
-    openModal({
-      title: "Project folders",
-      bodyHtml: `
-        <p class="muted" style="margin:0 0 12px;line-height:1.6">Every five minutes Engram checks each direct subfolder’s README and up to 100 recent local Git commit dates and subjects. It skips source code and remote fetches. Status exclusions and Pause capture apply. Stopping keeps previous snapshots.</p>
-        <div class="mono" style="font-size:12px;padding:10px 12px;border-radius:8px;background:var(--sidebar);border:1px solid var(--line);margin-bottom:8px">${esc(s.project_root || "Tracking is off")}</div>
-        ${s.watch_status ? `<div class="row-meta">${esc(s.watch_status)}</div>` : ""}
-      `,
-      footHtml: `
-        ${s.project_root ? `<button type="button" class="btn" id="wt-stop">Stop tracking</button><button type="button" class="btn" id="wt-check" ${s.paused ? "disabled" : ""}>Check now</button>` : ""}
-        <button type="button" class="btn btn-primary" id="wt-choose">Choose folder…</button>
-      `,
-      onMount: (c) => {
-        $("#wt-choose", c).onclick = async () => {
-          const choice = await api("/api/watch/choose", { method: "POST", body: { preview: true } });
-          if (choice.cancelled || !$("#wt-choose")) return;
-          if (!await confirmModal("Track projects", "Start watching this folder?\n\n" + choice.path, "Start tracking")) return;
-          await api("/api/watch/choose", { method: "POST", body: { path: choice.path } });
-          toast("Project folder updated.");
-          if (state.view === "dashboard") renderDashboard();
-        };
-        if ($("#wt-stop", c)) $("#wt-stop", c).onclick = async () => { await api("/api/watch/stop", { method: "POST" }); closeModal(); toast("Tracking stopped."); };
-        if ($("#wt-check", c)) $("#wt-check", c).onclick = async () => { await api("/api/watch/check", { method: "POST" }); closeModal(); toast("Project check started."); };
-      },
-    });
-  }
-
-  async function openAutomationModal() {
-    const data = await api("/api/automation");
-    openModal({
-      title: "Automation",
-      bodyHtml: `
-        <h3 class="section-label">Imported chats</h3>
-        <label class="check-row"><input id="au-index-only" type="checkbox" ${data.index_chats_only ? "checked" : ""}>
-          <strong>Use chats for Search and Ask only</strong></label>
-        <p class="muted" style="margin:6px 0 12px">Skip memory suggestions for imported chats. Your notes are handled separately.</p>
-        <label class="check-row"><input id="au-filter" type="checkbox" ${data.filter_one_offs ? "checked" : ""}>
-          <strong>Keep one-off questions in history only</strong></label>
-        <p class="muted" style="margin:6px 0 16px">Exclude short, standalone questions and replies from Search, Ask and memories. Change individual chats in Conversations. Turning this off stops future filtering. ${data.history_messages} messages are history only.</p>
-        <h3 class="section-label">Memory suggestions</h3>
-        <label class="check-row"><input id="au-organize" type="checkbox" ${data.organizing ? "checked" : ""}>
-          <strong>Auto-organize existing and new suggestions</strong></label>
-        <p class="muted" style="margin:10px 0 16px;line-height:1.6">Save clear memories with their sources and combine matching evidence. Project matches need a name or alias in the passage. Conflicts and changes to existing memories stay in Review. Undo changes in Activity.</p>
-        <div id="au-advanced" ${data.organizing ? "hidden" : ""}>
-        <p class="muted" style="margin:0 0 14px;line-height:1.6">With auto-organize off, individual permissions require 100 human reviews with at most two edits or dismissals.</p>
-        <div style="display:flex;flex-direction:column;gap:10px">
-          ${data.actions.map((a) => `
-            <label class="check-row" style="${a.eligible ? "" : "opacity:0.55"}">
-              <input type="checkbox" data-auto="${esc(a.key)}" ${a.enabled ? "checked" : ""} ${a.eligible ? "" : "disabled"}>
-              <span>${esc(a.label)} <span class="row-meta">· ${a.reviewed} reviewed, ${a.wrong} changed</span></span>
-            </label>
-          `).join("")}
-        </div></div>
-      `,
-      footHtml: `<button type="button" class="btn" id="au-cancel">Cancel</button><button type="button" class="btn btn-primary" id="au-save">Save choices</button>`,
-      onMount: (c) => {
-        const organize = $("#au-organize", c);
-        organize.onchange = () => { $("#au-advanced", c).hidden = organize.checked; };
-        $("#au-cancel", c).onclick = closeModal;
-        $("#au-save", c).onclick = async () => {
-          const save = $("#au-save", c);
-          save.disabled = true;
-          try {
-            const choices = { organize: organize.checked, index_chats_only: $("#au-index-only", c).checked,
-              filter_one_offs: $("#au-filter", c).checked };
-            if (!organize.checked) c.querySelectorAll("[data-auto]").forEach((el) => { choices[el.dataset.auto] = el.checked; });
-            const result = await api("/api/automation", { method: "POST", body: { choices } });
-            closeModal();
-            toast(result.filed ? `Filed ${result.filed} suggestions. ${result.review_count} need review.` : "Automation settings saved.");
-            await refreshChrome(true);
-          } catch (e) { save.disabled = false; toast(e.message, true); }
-        };
-      },
-    });
-  }
 
   async function openModelModal() {
     const data = await api("/api/model");
@@ -2234,60 +1169,6 @@
     });
   }
 
-  function openHistoryModal(projects) {
-    let previewId = null;
-    let version = 0;
-    openModal({
-      title: "Analyze older sources",
-      bodyHtml: `
-        <p class="muted">${state.meta.organizing ? "Auto-organize will file clear suggestions from this pass." : "Suggestions from this pass will go to Review."}</p>
-        <div class="field-row"><label class="field-label">Source contains</label><input class="input" id="hi-src"></div>
-        <div class="field-row"><label class="field-label">Project</label><select class="select" id="hi-proj"><option value="all">All projects</option>${projects.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("")}</select></div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-          <div class="field-row"><label class="field-label">From (YYYY-MM-DD)</label><input class="input" id="hi-since"></div>
-          <div class="field-row"><label class="field-label">Through (YYYY-MM-DD)</label><input class="input" id="hi-until"></div>
-        </div>
-        <div id="hi-summary" class="muted" style="font-size:12.5px;min-height:36px">Leave filters empty to preview the eligible library.</div>
-      `,
-      footHtml: `<button type="button" class="btn" id="hi-prev">Preview</button><button type="button" class="btn btn-primary" id="hi-start" disabled>Start pass</button>`,
-      onMount: (c) => {
-        const start = $("#hi-start", c);
-        const summary = $("#hi-summary", c);
-        const invalidate = () => {
-          version++;
-          previewId = null;
-          start.disabled = true;
-          summary.textContent = "Preview the updated filters before starting.";
-        };
-        ["#hi-src", "#hi-proj", "#hi-since", "#hi-until"].forEach((id) => { $(id, c).oninput = invalidate; $(id, c).onchange = invalidate; });
-        $("#hi-prev", c).onclick = async (event) => {
-          const button = event.currentTarget;
-          button.disabled = true;
-          invalidate();
-          const snapshot = version;
-          summary.textContent = "Counting eligible saved revisions…";
-          try {
-            const r = await api("/api/status/history/preview", { method: "POST", body: { source: $("#hi-src", c).value, project_id: $("#hi-proj", c).value, since: $("#hi-since", c).value, until: $("#hi-until", c).value } });
-            if (snapshot !== version || !summary.isConnected) return;
-            summary.textContent = `${r.counts.matched} matched · ${r.counts.eligible} eligible · ${r.counts.excluded} excluded · ${r.counts.existing} already processed or queued. Estimated ${r.tokens.toLocaleString()} input tokens based on ${r.sample_size} revisions. Prompts and responses add tokens.`;
-            previewId = r.selected_count > 0 ? r.preview_id : null;
-            start.disabled = !previewId;
-          } catch (e) { if (snapshot === version) summary.textContent = e.message; }
-          finally { button.disabled = false; }
-        };
-        $("#hi-start", c).onclick = async () => {
-          if (!previewId) return;
-          start.disabled = true;
-          try {
-            await api("/api/status/history/start", { method: "POST", body: { preview_id: previewId } });
-            closeModal();
-            toast("Historical pass started.");
-            renderStatus();
-          } catch (e) { invalidate(); summary.textContent = e.message; }
-        };
-      },
-    });
-  }
 
   async function doImport() {
     const button = $("#import-btn");
@@ -2327,6 +1208,7 @@
       label.textContent = "Import chats";
     }
   }
+
 
   /* ---- Bootstrap ---- */
   let polling = false;
@@ -2373,7 +1255,7 @@
           const input = $("#conv-search") || $("#search-input");
           input?.focus();
           input?.select();
-        } else if (/^[1-8]$/.test(k)) { e.preventDefault(); navigate(VIEWS[Number(k) - 1]); }
+        } else if (/^[1-4]$/.test(k)) { e.preventDefault(); navigate(VIEWS[Number(k) - 1]); }
       }
       return;
     }
@@ -2391,8 +1273,6 @@
     } else if (e.key === "Enter" && target.matches(".selected")) {
       if (target.hasAttribute("data-sidx")) { e.preventDefault(); $("#search-prose")?.focus(); }
       else if (target.hasAttribute("data-ckey")) { e.preventDefault(); $("#conv-jump")?.focus(); }
-      else if (target.hasAttribute("data-itid")) { e.preventDefault(); $("#it-edit")?.click(); }
-      else if (target.hasAttribute("data-pid")) { e.preventDefault(); $("#dash-open-project")?.click(); }
     }
   }
 
@@ -2421,7 +1301,7 @@
     document.addEventListener("keydown", keyboardNavigation);
     // Keep the range available until these buttons have read it.
     document.addEventListener("mousedown", (e) => {
-      if (e.target.closest('#s-exclude,#s-remember,[data-rem-rev],.passage-controls button[id$="-forget"]')) e.preventDefault();
+      if (e.target.closest('#s-exclude,#s-remember,[data-rem-rev]')) e.preventDefault();
     });
     window.addEventListener("unhandledrejection", (event) => {
       if (!exiting) toast(event.reason?.message || "Action failed. Please try again.", true);

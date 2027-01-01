@@ -155,7 +155,6 @@ class StoreTests(unittest.TestCase):
 
     def test_fts_reader_handles_turkish_concepts_filters_and_invalidation(self):
         from contextlib import closing
-        from engram.library import Library
         from engram.purge import purge
 
         s = self.store
@@ -193,6 +192,6 @@ class StoreTests(unittest.TestCase):
             self.assertNotIn(added, [r["id"] for r in reader.find("backup", since="2025-07-15")])
 
         s.set("chat-history:" + added_sid, False)
-        purge(Library(s), added_sid, self.root / "Views")
+        purge(s, added_sid)
         with closing(Store.reader(s.path)) as reader:
             self.assertNotIn(added, [r["id"] for r in reader.find("yedekleme")])

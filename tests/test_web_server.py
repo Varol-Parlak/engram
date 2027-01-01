@@ -115,15 +115,10 @@ class WebServerTests(unittest.TestCase):
         self.assertFalse(get("/api/state")["dark"])
         self.assertTrue(post("/api/theme")["dark"])
         self.assertTrue(get("/api/state")["dark"])
-
-        # Seed project, item, capture, and review proposal
-        proj = post("/api/projects/save", {"name": "Cedar", "description": "Minimalist test project"})
-        pid = proj["id"]
-        item = post("/api/items/save", {"title": "Ship web UI", "kind": "task", "state": "open", "project_id": pid})
-        iid = item["id"]
+        self.assertEqual(get("/api/state")["initial_tab"], "status")
 
         def capture():
-            rid = self.server.service.store.capture(
+            return self.server.service.store.capture(
                 "chatgpt://conversation/t1/Plan#turn-1",
                 "We decided to keep Engram calm and minimalist.",
                 speaker="user",
@@ -131,20 +126,11 @@ class WebServerTests(unittest.TestCase):
                 written="2026-12-01T10:00:00+00:00",
                 uncertain=False,
             )
-            self.server.service.library.queue_local(
-                rid,
-                [dict(title="Keep UI minimalist", quote="keep Engram calm and minimalist.", kind="decision", state="decided", project_id=pid)],
-            )
-            return rid
 
         rid = self.server.service._run(capture)
+        self.assertEqual(get("/api/state")["initial_tab"], "ask")
 
-        # Dashboard
-        dash = get("/api/dashboard")
-        self.assertEqual(dash["metrics"]["active_projects"], 1)
-        self.assertEqual(dash["metrics"]["open_tasks"], 1)
-
-        # Search (returns revision hit plus matching project card)
+        # Search
         search = get("/api/search?q=minimalist")
         self.assertTrue(any(r["id"] == rid for r in search["results"]))
 
@@ -154,29 +140,16 @@ class WebServerTests(unittest.TestCase):
         thread = get(f"/api/thread/{rid}")
         self.assertEqual(len(thread["turns"]), 1)
 
-        # Review accept + activity undo
-        review = get("/api/review")
-        self.assertEqual(len(review["proposals"]), 1)
-        prop_id = review["proposals"][0]["id"]
-        post("/api/review/accept", {"proposal_id": prop_id})
-        self.assertEqual(len(get("/api/review")["proposals"]), 0)
-        activity = get("/api/activity")
-        self.assertTrue(activity["entries"])
-
-        # Projects & timeline
-        projects = get("/api/projects")
-        self.assertTrue(any(p["id"] == pid for p in projects["projects"]))
-        tl = get(f"/api/projects/{pid}/timeline")
-        self.assertEqual(tl["name"], "Cedar")
-
-        # Status & connections
+        # Status & one-off filter toggle
         status = get("/api/status")
         self.assertEqual(status["capture_state"], "Ready")
-        conn = post("/api/connections/scan")
-        self.assertTrue(conn["scanned"])
+        self.assertTrue(post("/api/status/filter_one_offs")["filter_one_offs"])
 
-        # Item still present
-        self.assertTrue(any(i["id"] == iid for i in projects["all_items"]))
+        # Removed endpoints return 404
+        for removed in ("/api/dashboard", "/api/review", "/api/projects", "/api/connections"):
+            with self.assertRaises(HTTPError) as ctx:
+                self._req(removed, token=tok)
+            self.assertEqual(ctx.exception.code, 404)
 
 
 if __name__ == "__main__":

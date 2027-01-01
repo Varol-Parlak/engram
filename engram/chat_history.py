@@ -10,22 +10,6 @@ from .conversation_catalog import _GEMINI
 from .search import fold
 from .store import _fts_norm, _fts_query, sensitive
 from .threads import _ORIGIN
-from .work_queue import WorkQueue
-
-
-def sync_chat_jobs(store):
-    """Pause only automatic extraction for imported sources. Vectors have a separate queue."""
-    with store.db as db:
-        if store.get("index_chats_only", False):
-            db.execute("""UPDATE ai_jobs SET state='cancelled',reason='Index only',token=''
-                WHERE manual=0 AND operation<>'contextualize' AND state IN ('pending','running','failed')
-                AND revision_id IN (SELECT id FROM revisions WHERE origin GLOB 'gemini://*'
-                    OR origin GLOB 'chatgpt://conversation/*' OR origin GLOB 'claude://conversation/*'
-                    OR origin GLOB 'messages://conversation/*')""")
-            WorkQueue._finish_rescans(db)
-        else:
-            db.execute("""UPDATE ai_jobs SET state='pending',ready=0,reason='',rescan_id=NULL
-                WHERE state='cancelled' AND reason='Index only'""")
 
 
 _QUESTION = re.compile(
@@ -51,39 +35,33 @@ _TECHNICAL = re.compile(
     r"yazilim\w*|veritabani\w*|python|javascript|compiler|stack trace|migration|function)\b")
 
 
-def _one_off(text, projects, reply=""):
+def _one_off(text, reply=""):
     if not text or len(text) > 180 or "\n" in text:
         return False
     text = fold(text.strip())
-    if (not _QUESTION.search(text) or _PERSONAL.search(text) or re.search(r"[.!?;]\s*\w", text)
-            or any(name in text for name in projects)):
+    if not _QUESTION.search(text) or _PERSONAL.search(text) or re.search(r"[.!?;]\s*\w", text):
         return False
     return bool(_TRIVIAL.search(text) or (len(reply) <= 600 and not _TECHNICAL.search(text + "\n" + fold(reply))))
 
 
-def matching_history_count(library, query, *, project=None, since="", until=""):
+def matching_history_count(store, query, *, since="", until=""):
     """Count eligible hidden messages locally. Never expose their contents to retrieval."""
-    store = library.store
     hidden = store.history_sources()
     if not hidden or not query:
         return 0
     expr = _fts_query(*search._query_features(query, False))
     if not expr:
         return 0
-    linked = {ev["revision_id"] for item in library.items.values() if project and item["project_id"] == project
-              for ev in item["evidence"]}
     exclusions = store._exclusions()
 
     def messages():
         for sid in hidden:
             row = store.db.execute("""
-                SELECT r.id, r.written, r.body, r.warning, r.origin, s.root
-                FROM revisions r JOIN sources s ON r.source_id=s.id
-                WHERE r.source_id=? ORDER BY r.rowid DESC LIMIT 1
+                SELECT r.id, r.written, r.body, r.warning, r.origin
+                FROM revisions r WHERE r.source_id=? ORDER BY r.rowid DESC LIMIT 1
             """, (sid,)).fetchone()
             if (not row or row["warning"] or since and row["written"][:10] < since
-                    or until and row["written"][:10] > until
-                    or project and row["root"] != "project:" + project and row["id"] not in linked):
+                    or until and row["written"][:10] > until):
                 continue
             body = row["body"]
             if sensitive(body) or threads.privileged(body):
@@ -123,13 +101,11 @@ def _chats(store):
     return groups
 
 
-def apply_history(store, projects, *, key=None, enabled=True, exchange=None):
+def apply_history(store, *, key=None, enabled=True, exchange=None):
     """Mark whole chats, including older revisions. Explicit choices survive reimports."""
     groups = _chats(store)
     if key is not None and key not in groups:
         raise ValueError("This conversation is no longer available.")
-    names = {fold(name) for project in projects.values()
-             for name in (project["name"], *project["aliases"]) if len(name) >= 3}
     hidden = store.history_sources()
     whole = store.history_sources(whole_only=True)
     allowed = store.history_sources(enabled=False)
@@ -156,14 +132,14 @@ def apply_history(store, projects, *, key=None, enabled=True, exchange=None):
             if not enabled or sources.intersection(allowed) or sources.intersection(hidden):
                 continue
             prompts = [r["prompt"] for r in rows if r["speaker"] == "user"]
-            if len(prompts) != 1 or not _one_off(prompts[0], names):
+            if len(prompts) != 1 or not _one_off(prompts[0]):
                 continue
             # Inspect only likely one-offs. The 601st character is enough to
             # distinguish a long explanation from a short, disposable answer.
             replies = (store.db.execute("SELECT substr(body,1,601) FROM revisions WHERE id=?",
                                         (row["id"],)).fetchone()[0]
                        for row in rows if row["speaker"] == "assistant")
-            if any(not _one_off(prompts[0], names, reply) for reply in replies):
+            if any(not _one_off(prompts[0], reply) for reply in replies):
                 continue
         pending = sources - (whole if enabled or key is None else allowed)
         if pending:
@@ -183,13 +159,8 @@ def set_history_sources(store, changed, *, hide, exchange=False):
         if hide:
             db.executemany("""UPDATE ai_jobs SET state='complete',token='',reason=''
                 WHERE revision_id IN (SELECT id FROM revisions WHERE source_id=?)
-                AND state IN ('pending','running','failed')""", ((sid,) for sid in changed))
-            WorkQueue._finish_rescans(db)
-        elif not store.get("index_chats_only", False):
-            db.executemany("""UPDATE ai_jobs SET state='pending',ready=0,attempts=0,reason='',token='',
-                rescan_id=NULL,manual=0 WHERE operation='classify' AND revision_id=(
-                    SELECT id FROM revisions WHERE source_id=? ORDER BY rowid DESC LIMIT 1)""",
-                           ((sid,) for sid in changed))
+                AND operation='contextualize' AND state IN ('pending','running','failed')""",
+                ((sid,) for sid in changed))
         store.invalidate_ai()
     store.invalidate_index()
     from .intelligence import prune_excluded

@@ -198,9 +198,7 @@ def _locate_verbatim_quote(quote, source_text):
 
 def answer(question, sources, history, settings=model_settings.DEFAULT, *, plan=None, verify=False):
     """Return only claims whose quotes are in the excerpts actually sent."""
-    excerpt_ids = {row.get("item_id") for row in sources[:_MAX_SOURCES] if row.get("revision_id")}
-    ranked = [(i, row) for i, row in enumerate(sources[:_MAX_SOURCES], 1) if row["text"].strip()
-              and not (row["speaker"] == "item" and row.get("item_id") in excerpt_ids)]
+    ranked = [(i, row) for i, row in enumerate(sources[:_MAX_SOURCES], 1) if row["text"].strip()]
     if not question.strip() or not ranked:
         return []
     plan = plan or prepare(question, history, settings)

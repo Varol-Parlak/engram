@@ -11,9 +11,8 @@ _MAX_TEXT = 900
 HISTORY_LIMIT = 32
 
 
-def _source(label, text, speaker, written="", revision_id=None, project_id=None, item_id=None):
-    return dict(label=label, text=text.strip(), speaker=speaker, written=written,
-                revision_id=revision_id, project_id=project_id, item_id=item_id)
+def _source(label, text, speaker, written="", revision_id=None):
+    return dict(label=label, text=text.strip(), speaker=speaker, written=written, revision_id=revision_id)
 
 
 def excerpt(text, query, limit=_MAX_TEXT):
@@ -74,18 +73,7 @@ def _revision_ok(row, since, until):
             and _safe(row["body"]))
 
 
-def _git_reference(row):
-    return row["speaker"] == "reference" and row["origin"].startswith("git://")
-
-
-def _revision_label(library, row, snippet=""):
-    if _git_reference(row):
-        pid = row["root"].removeprefix("project:")
-        project = library.projects.get(pid)
-        reachable = library.store.get("observed-head:" + pid)
-        old = reachable is not None and row["origin"].rsplit("/", 1)[1] not in reachable
-        label = f"{project['name']} / Git commit" if project else "Git commit"
-        return label + (" · Historical checkout" if old else "")
+def _revision_label(store, row, snippet=""):
     origin = row["origin"]
     key = thread_key(origin)
     if not key:
@@ -93,20 +81,19 @@ def _revision_label(library, row, snippet=""):
     if key.startswith("gemini::"):
         return thread_label(origin) + (f" / {snippet}" if snippet else "")
     title = thread_title(origin)
-    if title and library.store.ai_text(title):
+    if title and store.ai_text(title):
         return thread_label(origin)
     return thread_label(re.sub(r"(/conversation/[^/?#]+)/[^/?#]+#", r"\1#", origin))
 
 
-def retrieve(library, question, *, project=None, since="", until="", semantic=(), excerpt_limit=_MAX_TEXT,
-             queries=(), literals=(), scope="all", focus=None):
+def retrieve(store, question, *, since="", until="", semantic=(), excerpt_limit=_MAX_TEXT,
+             queries=(), literals=(), scope="all"):
     """Retrieve using caller-supplied search variants without invoking a model."""
     from .fusion import Evidence
     from .query_planner import Plan
 
-    if (not question.strip() or not _safe(question) or not library.store.ai_text(question)
-            or (project and project not in library.projects)):
+    if not question.strip() or not _safe(question) or not store.ai_text(question):
         return []
-    plan = Plan((question, *queries), project, since, until, literals, scope, focus=focus)
-    evidence = Evidence(library, plan)
+    plan = Plan((question, *queries), since, until, literals, scope)
+    evidence = Evidence(store, plan)
     return evidence.select(list(evidence.ranked([semantic], excerpt_limit)), excerpt_limit)

@@ -693,8 +693,6 @@ class Store:
             self.db.execute("INSERT INTO revisions VALUES (?,?,?,?,?,?,?,?,?,?)",
                             (rid, sid, origin or path, speaker, written or captured, int(uncertain), captured,
                              body, key, int(sensitive(body))))
-            from .work_queue import enroll_capture
-            enroll_capture(self.db, rid, speaker, assess_reference=assess_reference and root.startswith("project:"))
             if on_capture is not None:
                 on_capture(self.db)
         self.index = None
