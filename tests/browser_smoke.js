@@ -174,8 +174,13 @@
     if (one("#search-prose").textContent !== "📚 A Windows note.\r\nExclude this phrase.\r\nAnother line.") {
       throw Error("Preview changed the original Windows passage");
     }
+    const node = one("#search-prose mark").firstChild;
+    const phrase = "Exclude this phrase.";
+    const offset = node.textContent.indexOf(phrase);
+    if (offset < 0) throw Error("Missing target phrase in highlighted block");
     const range = document.createRange();
-    range.selectNodeContents(one("#search-prose mark"));
+    range.setStart(node, offset);
+    range.setEnd(node, offset + phrase.length);
     window.getSelection().removeAllRanges();
     window.getSelection().addRange(range);
     await click("#s-exclude");
