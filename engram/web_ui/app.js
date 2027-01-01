@@ -788,7 +788,7 @@
             <p class="view-subtitle">Browse and search imported ChatGPT, Claude, and Gemini threads.</p>
           </div>
           <div class="header-actions">
-            <button type="button" class="btn btn-primary" id="conv-import">${ico("upload", 14)}<span>Import conversations</span></button>
+            <button type="button" class="btn btn-primary" id="conv-import">${ico("upload", 15)}<span>Import conversations</span></button>
           </div>
         </div>
         <div class="filter-bar">
@@ -860,7 +860,7 @@
           <section class="card card-pad" style="gap:14px">
             <div style="display:flex;align-items:center;justify-content:space-between">
               <h2 class="section-label">Approved folders</h2>
-              <button type="button" class="btn btn-sm" id="st-add-folder">${ico("plus", 13)}<span>Add folder</span></button>
+              <button type="button" class="btn btn-sm" id="st-add-folder">${ico("plus", 14)}<span>Add folder</span></button>
             </div>
             <div style="border:1px solid var(--line);border-radius:9px;overflow:hidden">
               ${data.roots.length ? data.roots.map((r) => `
@@ -871,7 +871,7 @@
                   </div>
                   <div class="action-wrap">
                     ${!r.is_inbox ? `<button type="button" class="link-btn" data-inbox="${esc(r.path)}">Set inbox</button>` : ""}
-                    <button type="button" class="btn btn-ghost btn-sm" aria-label="Remove folder" data-rm-folder="${esc(r.path)}">${ico("trash", 13)}</button>
+                    <button type="button" class="btn btn-ghost btn-sm" aria-label="Remove folder" data-rm-folder="${esc(r.path)}">${ico("trash", 14)}</button>
                   </div>
                 </div>
               `).join("") : `<div style="padding:18px;font-size:12.5px" class="muted">No note folders approved yet.</div>`}
@@ -1280,7 +1280,6 @@
     window.hydrateIcons();
     $("#modal-backdrop").onclick = closeModal;
     document.querySelectorAll(".nav-item").forEach((b) => { b.onclick = () => navigate(b.dataset.view); });
-    $("#quick-search-btn").onclick = () => navigate("search");
     $("#sidebar-status").onclick = () => navigate("status");
     $("#tray-btn").onclick = () => api("/api/hide", { method: "POST" });
     $("#exit-btn").onclick = async () => {
