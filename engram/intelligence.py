@@ -101,7 +101,7 @@ def synchronize(path, records, limit=32, retry=False):
 
 
 def index_batch(database, path, catalog, reconcile, retry=False, limit=48, epoch=None, *, cancelled=None,
-                added_cards=(), calibrate=False):
+                added_cards=(), calibrate=False, on_progress=None):
     """Resume from the sidecar queue without rereading the entire chat archive."""
     from .store import Store, digest
 
@@ -158,7 +158,7 @@ def index_batch(database, path, catalog, reconcile, retry=False, limit=48, epoch
         elif added_cards and current():
             index.reconcile({k: digest(catalog[k]) for k in added_cards if k in catalog}, load, partial=True)
         with local_model.request_guard(current):
-            stats = index.embed_pending(load, limit, guard=current)
+            stats = index.embed_pending(load, limit, guard=current, on_progress=on_progress)
             if calibrate and stats["pending"] == 0 and stats["indexed"] > 0 and current():
                 index.calibrate(guard=current)
             return stats

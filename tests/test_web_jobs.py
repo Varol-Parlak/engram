@@ -404,6 +404,45 @@ class WebJobsTests(unittest.TestCase):
         self.assertTrue(app.jobs.step())
         self.assertTrue(self.chat.called)
 
+    def test_live_indexing_progress_persists_across_batches(self):
+        app = self.app
+        app._run(lambda: app.store.capture("big.md", "Progress chunk sentence. " * 4000))
+        mid_states = []
+
+        def fake_embed(texts, **kw):
+            mid_states.append(app.get_state())
+            return [[1., 0.]] * len(texts)
+
+        self.embed.side_effect = fake_embed
+        self.assertTrue(app.jobs.step())
+        self.assertGreaterEqual(len(mid_states), 2)
+        first = mid_states[0]
+        self.assertEqual(first["index_stats"]["indexed"], 0)
+        self.assertGreater(first["index_stats"]["total"], 64)
+        self.assertEqual(first["index_stats"]["pending"], first["index_stats"]["total"])
+        self.assertIn("%", first["ai_status"])
+        self.assertIn("left", first["ai_status"])
+        later = mid_states[-1]
+        self.assertGreater(later["index_stats"]["indexed"], 0)
+        self.assertGreater(later["index_stats"]["pending"], 0)
+        self.assertIn(f"{later['index_stats']['indexed']}/{later['index_stats']['total']} passages indexed",
+                      later["ai_status"])
+        # Picking the next batch while pending > 0 must preserve counts instead of resetting text.
+        work = app._run(app.jobs._pick)
+        picked = app.get_state()
+        self.assertNotIn("Indexing locally…", picked["ai_status"])
+        self.assertIn("left", picked["ai_status"])
+        self.assertIn("64/", picked["ai_status"])
+        app._run(lambda: setattr(app.jobs, "active", None))
+        app.jobs.pending = True
+        self.assertTrue(app.jobs.step())
+        done = app.get_state()
+        self.assertEqual(done["index_progress"], 100)
+        self.assertEqual(done["index_stats"]["pending"], 0)
+        total = done["index_stats"]["total"]
+        self.assertIn(f"{total}/{total} passages indexed", done["ai_status"])
+        self.assertNotIn("left", done["ai_status"])
+
     def test_embeddings_accept_moderate_battery_and_memory_load_while_classification_waits(self):
         app = self.app
         self.capture()

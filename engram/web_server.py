@@ -118,6 +118,7 @@ class EngramService:
         self.importing = False
         self.ai_status = "Local AI disabled" if not local_ai else f"{local_model.embed_label()} · Waiting for local index"
         self.index_progress = 0
+        self.index_stats = None
         self.index_revision = 0
         self.manual_review = None
         self.model_status = ""
@@ -370,6 +371,7 @@ class EngramService:
                 generation_status=self.jobs.generation.state if self.local_ai else "Local AI disabled",
                 ai_status=self.ai_status,
                 index_progress=self.index_progress,
+                index_stats=self.index_stats,
                 index_revision=self.index_revision,
                 manual_review=self.manual_review,
                 footer_notice=self.notice,
@@ -1163,6 +1165,7 @@ class EngramService:
                 ai_failed=totals["failed"],
                 generation_status=self.jobs.generation.state if self.local_ai else "Local AI disabled",
                 index_progress=self.index_progress,
+                index_stats=self.index_stats,
                 ai_status=self.ai_status,
                 model_status=self.model_status or (f"{model_cfg.model} · {'Local AI disabled' if not self.local_ai else 'Checking Ollama…'}"),
                 model_warning=self.model_warning,

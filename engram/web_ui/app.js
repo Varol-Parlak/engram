@@ -91,9 +91,13 @@
     badge.classList.toggle("hidden", count === 0);
     const dot = $("#status-dot");
     dot.className = "status-dot" + (!meta.ai_available || meta.paused ? " warn" : !meta.local_ai ? " off" : "");
+    const idx = meta.index_stats;
+    const indexingText = idx && idx.pending > 0 && idx.total > 0
+      ? `Indexing ${meta.index_progress}% · ${idx.pending.toLocaleString()} left${idx.eta ? " · ~" + idx.eta : ""}`
+      : "";
     $("#sidebar-status-text").textContent = meta.paused
       ? "Capture paused"
-      : meta.ai_status || (meta.local_ai ? "Ready" : "Local only");
+      : indexingText || meta.ai_status || (meta.local_ai ? "Ready" : "Local only");
     $("#sidebar-notice").textContent = $("#sidebar-notice").title = meta.model_warning || meta.footer_notice || "";
     if ($("#ask-warning")) $("#ask-warning").textContent = meta.model_warning || "";
     $("#sidebar-status").title = [meta.ai_status, meta.generation_status, meta.model_warning].filter(Boolean).join("\n");

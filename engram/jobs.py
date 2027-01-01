@@ -76,6 +76,15 @@ class ContextWork:
     cancelled: Event = field(default_factory=Event)
 
 
+def _format_eta(seconds: float) -> str:
+    if seconds < 60:
+        return f"{max(1, round(seconds))}s"
+    if seconds < 3600:
+        return f"{round(seconds / 60)}m"
+    hours, rem = divmod(round(seconds / 60), 60)
+    return f"{hours}h {rem}m" if rem else f"{hours}h"
+
+
 def _idle():
     return windows.idle() and not windows.on_battery() and not windows.heavy_load()
 
@@ -96,6 +105,8 @@ class LocalJobs:
         self.next_queue_check = 0
         self.context_cursor = None
         self.next_context = 0
+        self.index_stats = None
+        self._index_rate = None
 
     def interrupt_context(self):
         if isinstance(self.active, ContextWork):
@@ -123,13 +134,51 @@ class LocalJobs:
             self.generation.ready("Waiting")
             self.embedding.ready("Waiting")
             self.app.index_progress = 0
+            self.index_stats = None
+            self._index_rate = None
+            self.app.index_stats = None
             if self.app.local_ai:
                 self.app.ai_status = f"{local_model.embed_label()} · Waiting for local index"
 
     def reindex(self):
         self.retry_vectors = self.dirty = True
+        self._index_rate = None
         self.embedding.ready("Queued")
         self.app.ai_status = f"{local_model.embed_label()} · Embeddings queued"
+
+    def _apply_index_progress(self, stats, *, active=False):
+        app = self.app
+        total, indexed, pending, failed = stats["total"], stats["indexed"], stats["pending"], stats["failed"]
+        self.index_stats = dict(stats)
+        if pending <= 0:
+            self._index_rate = None
+        elif self._index_rate is None or indexed < self._index_rate[1]:
+            self._index_rate = (monotonic(), indexed)
+        eta = ""
+        if pending > 0 and self._index_rate is not None:
+            elapsed = monotonic() - self._index_rate[0]
+            done_since = indexed - self._index_rate[1]
+            if elapsed >= 2 and done_since >= 16:
+                eta = _format_eta(pending / (done_since / elapsed))
+        app.index_progress = round(indexed * 100 / total) if total else 0
+        app.index_stats = {**stats, "eta": eta}
+        if not total:
+            state_text = "Indexing locally…" if active else "Ready"
+        else:
+            base = f"{indexed}/{total} passages indexed"
+            if pending > 0:
+                detail = f"{app.index_progress}% · {pending} left" + (f" · ~{eta}" if eta else "")
+                base = f"{base} ({detail})"
+            state_text = base + (f" · {failed} need retry" if failed else "")
+        if active:
+            self.embedding.state = state_text
+        else:
+            self.embedding.ready(state_text)
+        app.ai_status = f"{local_model.embed_label()} · {state_text}"
+
+    def _update_index_progress(self, work, stats):
+        if self.active is work and not work.cancelled.is_set() and not self.app._stop.is_set():
+            self._apply_index_progress(stats, active=True)
 
     def retry(self, revision_id=None, operation=None):
         self.queue.retry(revision_id, operation)
@@ -169,9 +218,13 @@ class LocalJobs:
                                 and not reader.get("background_ai_paused", False))
                     result = contextual.generate(app.db_path, work.claim.revision_id, active=active)
             elif isinstance(work, IndexBatch):
+                def progress(stats):
+                    if not work.cancelled.is_set() and not app._stop.is_set():
+                        app._run(lambda: self._update_index_progress(work, stats))
+
                 result = ai.index_batch(app.db_path, app.vec_path, work.catalog, work.reconcile,
                                         work.retry, 64, work.epoch, cancelled=work.cancelled,
-                                        added_cards=work.added_cards, calibrate=True)
+                                        added_cards=work.added_cards, calibrate=True, on_progress=progress)
             else:
                 context = dict(work.context, windows=[work.context["windows"][work.index]])
                 result = classify(app.db_path, context["epoch"], context, work.settings, work.claim, work.cancelled)
@@ -212,10 +265,14 @@ class LocalJobs:
                 self.catalog = {key: body for key, _, _, body in ai.cards(app.library)}
             self.active = IndexBatch(self.catalog, self.dirty, self.retry_vectors, app.store.ai_epoch(),
                                      tuple(self.added_cards))
+            was_dirty = self.dirty
             self.added_cards.clear()
             self.retry_vectors = self.dirty = False
-            self.embedding.state = "Indexing"
-            app.ai_status = f"{local_model.embed_label()} · Indexing locally…"
+            if self.index_stats and self.index_stats.get("pending", 0) > 0 and not was_dirty:
+                self._apply_index_progress(self.index_stats, active=True)
+            else:
+                self.embedding.state = "Indexing"
+                app.ai_status = f"{local_model.embed_label()} · Indexing locally…"
             return self.active
 
         if can_context and not (self.dirty or self.pending or self.continuation) and _idle():
@@ -312,15 +369,12 @@ class LocalJobs:
                 else:
                     self.dirty = True
                     self.embedding.failed("Index interrupted · Retry in Status")
+                app.ai_status = f"{local_model.embed_label()} · {self.embedding.state}"
             else:
                 self.pending = bool(result["pending"])
                 if not self.dirty and not self.pending:
                     app.index_revision += 1
-                total, indexed = result["total"], result["indexed"]
-                app.index_progress = round(indexed * 100 / total) if total else 0
-                self.embedding.ready((f"{indexed}/{total} passages indexed" if total else "Ready")
-                                     + (f" · {result['failed']} need retry" if result["failed"] else ""))
-            app.ai_status = f"{local_model.embed_label()} · {self.embedding.state}"
+                self._apply_index_progress(result, active=False)
             return
 
         claim = work.claim

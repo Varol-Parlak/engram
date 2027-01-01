@@ -170,13 +170,21 @@ class VectorIndex:
                 self.db.executemany("INSERT INTO chunks (key, offset) VALUES (?, ?)",
                                     ((key, offset) for offset in _chunk_offsets(load(key).body)))
 
-    def embed_pending(self, load, limit, *, guard=None):
+    def _counts(self):
+        total, indexed, failed = self.db.execute("""
+            SELECT COUNT(*), COUNT(vector), COALESCE(SUM(failed), 0) FROM chunks
+        """).fetchone()
+        return {"total": total, "indexed": indexed, "pending": total - indexed - failed, "failed": failed}
+
+    def embed_pending(self, load, limit, *, guard=None, on_progress=None):
         from . import local_model
 
         pending = self.db.execute("""
             SELECT c.key, c.offset, r.generation, r.digest FROM chunks c JOIN records r USING (key)
             WHERE c.vector IS NULL AND c.failed=0 ORDER BY c.key, c.offset LIMIT ?
         """, (-1 if limit is None else max(0, limit),)).fetchall()
+        if on_progress is not None and pending:
+            on_progress(self._counts())
         for start in range(0, len(pending), BATCH_SIZE):
             batch = pending[start:start + BATCH_SIZE]
             rows, texts = [], []
@@ -199,11 +207,10 @@ class VectorIndex:
                     WHERE key=? AND offset=? AND vector IS NULL AND failed=0
                     AND EXISTS (SELECT 1 FROM records WHERE key=chunks.key AND generation=?)
                 """, ((vector, vector is None, *row) for row, vector in zip(rows, vectors)))
+            if on_progress is not None:
+                on_progress(self._counts())
 
-        total, indexed, failed = self.db.execute("""
-            SELECT COUNT(*), COUNT(vector), COALESCE(SUM(failed), 0) FROM chunks
-        """).fetchone()
-        return {"total": total, "indexed": indexed, "pending": total - indexed - failed, "failed": failed}
+        return self._counts()
 
     def search(self, query: str, limit: int = 100, *, allowed=None, guard=None,
                diverse=False) -> list[tuple[str, int, float]]:
